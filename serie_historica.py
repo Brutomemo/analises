@@ -1281,10 +1281,11 @@ def render_serie_historica(df_quali):
                             </div>
                             """, unsafe_allow_html=True)
 
-                        # Explicação em linguagem simples da Validação Estatística Controlada (GEE) e Estratificação
+                        # Explicação clara da Validação Estatística Controlada (GEE) e Estratificação
                         if df_gee is not None and not df_gee.empty:
                             ref_nome = info_gee.get("referencia", "referência basal")
                             df_sig = df_gee[df_gee["p-valor"].notna() & (df_gee["p-valor"] < 0.05)]
+                            tecs_100 = df_gee[df_gee["Efeito vs. Basal"] == "100% positivas"]["Técnica"].tolist()
                             if not df_sig.empty:
                                 itens_sig = []
                                 for _, r_sig in df_sig.iterrows():
@@ -1293,37 +1294,45 @@ def render_serie_historica(df_quali):
                                         if or_v >= 1.0:
                                             pct_diff = (or_v - 1.0) * 100
                                             itens_sig.append(
-                                                f"**{r_sig['Técnica']}** (`{or_v:.2f}x`, +{pct_diff:.0f}% de chance de reação positiva; p = {r_sig['p-valor']:.4f})"
+                                                f"**{r_sig['Técnica']}** teve **{or_v:.2f}x** a chance de gerar reação positiva (+{pct_diff:.0f}%, p = {r_sig['p-valor']:.4f})"
                                             )
                                         else:
                                             pct_diff = (1.0 - or_v) * 100
                                             itens_sig.append(
-                                                f"**{r_sig['Técnica']}** (`{or_v:.2f}x`, −{pct_diff:.0f}% de chance de reação positiva; p = {r_sig['p-valor']:.4f})"
+                                                f"**{r_sig['Técnica']}** teve **{or_v:.2f}x** a chance de gerar reação positiva (−{pct_diff:.0f}%, p = {r_sig['p-valor']:.4f})"
                                             )
+                                extra_100 = (
+                                    f" Além disso, **{', '.join(tecs_100)}** tiveram 100% de reações positivas (por não terem falhas registradas, o modelo não estima um multiplicador exato)."
+                                    if tecs_100
+                                    else ""
+                                )
                                 txt_gee_resumo = (
-                                    f"Comparando técnicas aplicadas no **mesmo tipo de crise** e controlando por **quem negociou** "
-                                    f"em relação à **`{ref_nome}`** (técnica mais frequente): " + "; ".join(itens_sig) + ". "
-                                    "As demais técnicas com `p ≥ 0,05` mostram apenas tendências iniciais, ainda sem confirmação estatística suficiente."
+                                    f"No dia a dia, uma técnica pode parecer melhor apenas por ter sido usada em crises mais brandas ou por um negociador específico. "
+                                    f"Para evitar essa distorção, esta validação coloca todas as técnicas em **pé de igualdade** (mesmo tipo de crise e mesmo negociador) e as compara com **`{ref_nome}`** (a mais usada): "
+                                    + "; ".join(itens_sig) + "." + extra_100 + " "
+                                    "As demais técnicas (`p ≥ 0,05`) ainda têm margem de incerteza ampla — ou seja, mostram tendência, mas precisam de mais registros para confirmação."
                                 )
                             else:
                                 txt_gee_resumo = (
-                                    f"Comparando técnicas no **mesmo tipo de crise** e controlando por **quem negociou** em relação à **`{ref_nome}`**, "
-                                    "nenhuma técnica apresentou diferença estatisticamente confirmada (`p < 0,05`) — ou seja, as variações observadas ainda podem refletir o tamanho da amostra."
+                                    f"Colocando as técnicas em **pé de igualdade** (mesmo tipo de crise e mesmo negociador) em relação à **`{ref_nome}`**, "
+                                    "nenhuma técnica apresentou diferença estatisticamente confirmada (`p < 0,05`) — as variações observadas ainda podem ser efeito do tamanho da amostra."
                                 )
                         else:
                             txt_gee_resumo = (
-                                "A comparação controlada entre técnicas (descontando tipologia e negociador) requer mais registros neste filtro para gerar resultado estatístico."
+                                "A comparação controlada entre técnicas (descontando tipo de crise e negociador) requer mais registros neste filtro para gerar resultado estatístico."
                             )
 
                         st.markdown(f"""
-                        **🧪 O que mostra a Validação Estatística Controlada (para leigos):**  
+                        **🧪 O que mostra a Validação Estatística Controlada:**  
                         {txt_gee_resumo}
 
                         **📊 Como ler a Estratificação por Tipologia do Incidente:**  
-                        Uma técnica pode ter reação diferente conforme a gravidade ou natureza da crise. Use o seletor de tipologia acima para verificar se o padrão se mantém em cada contexto — lembrando que resultados com apenas **1 ou 2 usos (`Observados`)** em uma única APA são indícios iniciais, não padrões consolidados.
+                        Uma mesma técnica pode funcionar muito bem em um tipo de crise e gerar resistência em outro. Ao selecionar uma tipologia acima, observe:
+                        - **Positivas (%) vs. Negativas (%):** se a técnica mantém alta taxa positiva e baixa taxa negativa naquele cenário específico;
+                        - **Volume (`Observados` e `APAs`):** dê mais peso a técnicas com **≥ 10 observações em ≥ 3 APAs** — resultados com apenas **1 ou 2 usos** em uma única APA são indícios iniciais, não um padrão consolidado.
                         """)
 
-                        with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido para leigos)", expanded=False):
+                        with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido)", expanded=False):
                             st.markdown("""
 **1. Por que separamos "Positivas (%)" e "Negativas (%)" além do Score?**  
 - **Positivas (%):** mostra com que frequência a técnica gerou reação favorável.

@@ -1078,8 +1078,8 @@ def render_apa(df_quali, df_tec):
         with tab_ng6:
             st.markdown("""
             <div class='info-card'>
-            <h4 style='color:#FFD700; margin-top:0;'>✔️ CONVERGÊNCIA TEMÁTICA — Quanto cada tema foi abordado?</h4>
-            <p style='color:#ccc; font-size:0.9rem;'>Compara a <strong>intensidade (score)</strong> de cada tema abordado por causador e negociador.</p>
+            <h4 style='color:#FFD700; margin-top:0;'>✔️ CONVERGÊNCIA TEMÁTICA — Proporção de Foco nos Temas</h4>
+            <p style='color:#ccc; font-size:0.9rem;'>Compara a <strong>participação relativa (% do foco)</strong> de cada tema na fala do causador e do negociador, eliminando distorções pelo tamanho do texto.</p>
             </div>""", unsafe_allow_html=True)
             texto_c_raw  = stats.get('texto_c_raw', '')
             texto_np_raw = stats.get('texto_np_raw', '')
@@ -1092,10 +1092,37 @@ def render_apa(df_quali, df_tec):
                     conv_tematica = analise.calcular_convergencia_tematica(temas_c, temas_np)
                     st.markdown("### ✔️ Resumo da Convergência")
                     col1, col2, col3, col4 = st.columns(4)
-                    with col1: st.metric("Convergência Geral", f"{conv_tematica['convergencia_geral']:.1f}%")
-                    with col2: st.metric("Temas Compartilhados", len(conv_tematica['temas_compartilhados']))
-                    with col3: st.metric("Só Causador", len(conv_tematica['temas_exclusivos_causador']))
-                    with col4: st.metric("Só Negociador", len(conv_tematica['temas_exclusivos_negociador']))
+                    with col1:
+                        st.metric(
+                            "Convergência Global",
+                            f"{conv_tematica.get('convergencia_global', conv_tematica['convergencia_geral']):.1f}%",
+                            help="Considera todos os temas (compartilhados + exclusivos), comparando % do foco de cada falante.",
+                        )
+                    with col2:
+                        conv_const = conv_tematica.get("convergencia_construtiva")
+                        st.metric(
+                            "Convergência Construtiva",
+                            f"{conv_const:.1f}%" if conv_const is not None else "N/D",
+                            help="Sincronização apenas em temas de Proteção, Contexto e Progressão (sem penalizar desvio em Risco).",
+                        )
+                    with col3:
+                        st.metric(
+                            "Cobertura (Jaccard)",
+                            f"{conv_tematica.get('cobertura_jaccard', 0.0):.1f}%",
+                            help="Percentual de temas em comum sobre o total de temas distintos falados na ocorrência.",
+                        )
+                    with col4:
+                        st.metric(
+                            "Similaridade (Cosseno)",
+                            f"{conv_tematica.get('similaridade_cosseno', 0.0):.1f}%",
+                            help="Alinhamento do perfil proporcional de temas entre causador e negociador (0% a 100%).",
+                        )
+                    st.caption(
+                        f"**Compartilhados:** {len(conv_tematica['temas_compartilhados'])} · "
+                        f"**Só Causador:** {len(conv_tematica['temas_exclusivos_causador'])} · "
+                        f"**Só Negociador:** {len(conv_tematica['temas_exclusivos_negociador'])} · "
+                        f"**Alinhamento nos comuns:** {conv_tematica['convergencia_geral']:.1f}%"
+                    )
                     st.markdown("---")
                     try:
                         fig_r = analise.gerar_radar_convergencia_tematica_corrigido(temas_c, temas_np, conv_tematica['convergencia_por_tema'])
@@ -1113,6 +1140,13 @@ def render_apa(df_quali, df_tec):
                     st.dataframe(df_conv_tab, use_container_width=True, hide_index=True)
                     st.markdown("---")
                     st.markdown(conv_tematica['analise_detalhada'])
+                    with st.expander("📘 Como interpretar esta análise", expanded=False):
+                        st.markdown("""
+- **Foco (%):** mostra quanto da fala de cada lado foi dedicada a cada tema (soma 100% por falante). Isso evita que textos longos ou curtos distorçam a comparação.
+- **Cobertura (Jaccard) & Similaridade (Cosseno):** mostram se ambos falaram dos **mesmos assuntos** e na **mesma direção de foco**.
+- **Convergência Construtiva:** exclui temas de `risco`, onde o negociador pode evitar espelhar intencionalmente.
+- **Só Causador:** temas que o causador trouxe e que não apareceram na fala do negociador (aparecem no topo da tabela para facilitar a revisão).
+                        """)
                 except Exception as e:
                     st.error(f"Erro ao analisar convergência temática: {str(e)[:80]}")
 

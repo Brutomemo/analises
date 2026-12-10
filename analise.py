@@ -1211,10 +1211,10 @@ def gerar_radar_convergencia_tematica_corrigido(temas_causador, temas_negociador
         )
         return fig
     
-    # ── Extrair dados ────────────────────────────────────────────
+    # ── Extrair dados (usa % relativa de foco quando disponível) ──
     temas = list(convergencia_por_tema.keys())
-    scores_c = [convergencia_por_tema[t]["score_causador"] for t in temas]
-    scores_np = [convergencia_por_tema[t]["score_negociador"] for t in temas]
+    scores_c = [convergencia_por_tema[t].get("pct_causador", convergencia_por_tema[t]["score_causador"]) for t in temas]
+    scores_np = [convergencia_por_tema[t].get("pct_negociador", convergencia_por_tema[t]["score_negociador"]) for t in temas]
     
     # ── Criar figura com duas traces ─────────────────────────────
     fig = go.Figure()
@@ -1224,10 +1224,10 @@ def gerar_radar_convergencia_tematica_corrigido(temas_causador, temas_negociador
         r=scores_c,
         theta=temas,
         fill='toself',
-        name='Causador',
+        name='Causador (% foco)',
         line=dict(color='#ef4444', width=2),
         fillcolor='rgba(239,68,68,0.15)',
-        hovertemplate='<b>%{theta}</b><br>Causador: %{r:.2f}<extra></extra>'
+        hovertemplate='<b>%{theta}</b><br>Causador: %{r:.1f}%<extra></extra>'
     ))
     
     # Trace 2: Negociador (verde)
@@ -1235,10 +1235,10 @@ def gerar_radar_convergencia_tematica_corrigido(temas_causador, temas_negociador
         r=scores_np,
         theta=temas,
         fill='toself',
-        name='Negociador',
+        name='Negociador (% foco)',
         line=dict(color='#10b981', width=2),
         fillcolor='rgba(16,185,129,0.15)',
-        hovertemplate='<b>%{theta}</b><br>Negociador: %{r:.2f}<extra></extra>'
+        hovertemplate='<b>%{theta}</b><br>Negociador: %{r:.1f}%<extra></extra>'
     ))
     
     # ── Layout ───────────────────────────────────────────────────
@@ -1283,25 +1283,25 @@ def gerar_grafico_barras_intensidade_temas(convergencia_por_tema):
     import plotly.graph_objects as go
     
     temas = list(convergencia_por_tema.keys())
-    scores_c = [convergencia_por_tema[t]["score_causador"] for t in temas]
-    scores_np = [convergencia_por_tema[t]["score_negociador"] for t in temas]
+    scores_c = [convergencia_por_tema[t].get("pct_causador", convergencia_por_tema[t]["score_causador"]) for t in temas]
+    scores_np = [convergencia_por_tema[t].get("pct_negociador", convergencia_por_tema[t]["score_negociador"]) for t in temas]
     
     fig = go.Figure()
     
     fig.add_trace(go.Bar(
         x=temas,
         y=scores_c,
-        name='Causador',
+        name='Causador (% foco)',
         marker_color='#ef4444',
-        hovertemplate='<b>%{x}</b><br>Causador: %{y:.2f}<extra></extra>'
+        hovertemplate='<b>%{x}</b><br>Causador: %{y:.1f}%<extra></extra>'
     ))
     
     fig.add_trace(go.Bar(
         x=temas,
         y=scores_np,
-        name='Negociador',
+        name='Negociador (% foco)',
         marker_color='#10b981',
-        hovertemplate='<b>%{x}</b><br>Negociador: %{y:.2f}<extra></extra>'
+        hovertemplate='<b>%{x}</b><br>Negociador: %{y:.1f}%<extra></extra>'
     ))
     
     fig.update_layout(
@@ -1323,7 +1323,7 @@ def gerar_grafico_barras_intensidade_temas(convergencia_por_tema):
             tickfont=dict(color='#aaa', size=10),
             gridcolor='#333',
             linecolor='#666',
-            title='Score (Intensidade)'
+            title='Participação no Foco (%)'
         ),
         height=400,
         margin=dict(t=20, b=100, l=50, r=30),
@@ -1670,126 +1670,187 @@ def extrair_temas_unicos(texto, resolucao_tipo="desconhecida"):
 
 def calcular_convergencia_tematica(temas_causador, temas_negociador):
     """
-    Calcula convergência temática real entre causador e negociador.
+    Calcula convergência temática proporcional (% do foco de cada falante) entre causador e negociador.
     """
+    import math
+
     if not temas_causador or not temas_negociador:
         return {
             "convergencia_geral": 0.0,
+            "convergencia_global": 0.0,
+            "convergencia_construtiva": None,
+            "cobertura_jaccard": 0.0,
+            "similaridade_cosseno": 0.0,
             "temas_compartilhados": [],
             "temas_exclusivos_causador": [],
             "temas_exclusivos_negociador": [],
+            "convergencia_por_tema": {},
+            "todos_temas": {},
             "analise_detalhada": "Insuficientes temas para análise."
         }
-    
-    cats_c = {t["categoria"] for t in temas_causador}
-    cats_np = {t["categoria"] for t in temas_negociador}
-    
+
+    map_c = {t["categoria"]: t for t in temas_causador}
+    map_np = {t["categoria"]: t for t in temas_negociador}
+    total_c = sum(max(0.0, float(t.get("score", 0.0))) for t in temas_causador)
+    total_np = sum(max(0.0, float(t.get("score", 0.0))) for t in temas_negociador)
+
+    cats_c = set(map_c.keys())
+    cats_np = set(map_np.keys())
     temas_compartilhados = cats_c & cats_np
     temas_exclusivos_c = cats_c - cats_np
     temas_exclusivos_np = cats_np - cats_c
-    
+    uniao = cats_c | cats_np
+
     convergencia_por_tema = {}
-    
-    for tema in temas_compartilhados:
-        score_c = next((t["score"] for t in temas_causador if t["categoria"] == tema), 0)
-        score_np = next((t["score"] for t in temas_negociador if t["categoria"] == tema), 0)
-        
-        max_score = max(score_c, score_np)
-        if max_score > 0:
-            similitude = (1 - abs(score_c - score_np) / max_score) * 100
+    todos_temas = {}
+
+    for tema in uniao:
+        info_c = map_c.get(tema)
+        info_np = map_np.get(tema)
+        score_c = float(info_c["score"]) if info_c else 0.0
+        score_np = float(info_np["score"]) if info_np else 0.0
+        pct_c = (score_c / total_c * 100.0) if total_c > 0 else 0.0
+        pct_np = (score_np / total_np * 100.0) if total_np > 0 else 0.0
+        tipo_tema = (info_c or info_np).get("tipo", "desconhecido")
+
+        max_pct = max(pct_c, pct_np)
+        if tema in temas_compartilhados:
+            similitude = (1.0 - abs(pct_c - pct_np) / max_pct) * 100.0 if max_pct > 0 else 100.0
+            status = "Compartilhado"
+        elif tema in temas_exclusivos_c:
+            similitude = 0.0
+            status = "Só Causador"
         else:
-            similitude = 100.0
-        
-        convergencia_por_tema[tema] = {
+            similitude = 0.0
+            status = "Só Negociador"
+
+        registro = {
             "score_causador": round(score_c, 2),
             "score_negociador": round(score_np, 2),
+            "pct_causador": round(pct_c, 1),
+            "pct_negociador": round(pct_np, 1),
             "convergencia": round(similitude, 1),
-            "tipo": next((t["tipo"] for t in temas_causador if t["categoria"] == tema), "desconhecido")
+            "tipo": tipo_tema,
+            "status": status,
         }
-    
+        todos_temas[tema] = registro
+        if tema in temas_compartilhados:
+            convergencia_por_tema[tema] = registro
+
+    # Convergência média nos temas em comum (compatibilidade) e global (sobre a união)
     if temas_compartilhados:
         convergencia_geral = round(
-            sum(convergencia_por_tema[t]["convergencia"] for t in temas_compartilhados) 
-            / len(temas_compartilhados), 1
+            sum(convergencia_por_tema[t]["convergencia"] for t in temas_compartilhados)
+            / len(temas_compartilhados),
+            1,
         )
     else:
         convergencia_geral = 0.0
-    
+
+    convergencia_global = round(
+        sum(todos_temas[t]["convergencia"] for t in uniao) / len(uniao),
+        1,
+    ) if uniao else 0.0
+
+    temas_const = [t for t in uniao if todos_temas[t]["tipo"] != "risco"]
+    convergencia_construtiva = (
+        round(sum(todos_temas[t]["convergencia"] for t in temas_const) / len(temas_const), 1)
+        if temas_const
+        else None
+    )
+
+    cobertura_jaccard = round((len(temas_compartilhados) / len(uniao)) * 100.0, 1) if uniao else 0.0
+
+    # Similaridade de Cosseno sobre os vetores proporcionais (% do foco)
+    dot = sum(todos_temas[t]["pct_causador"] * todos_temas[t]["pct_negociador"] for t in uniao)
+    norm_c = math.sqrt(sum(todos_temas[t]["pct_causador"] ** 2 for t in uniao))
+    norm_np = math.sqrt(sum(todos_temas[t]["pct_negociador"] ** 2 for t in uniao))
+    similaridade_cosseno = round((dot / (norm_c * norm_np)) * 100.0, 1) if (norm_c > 0 and norm_np > 0) else 0.0
+
+    # Resumo descritivo em Markdown limpo (sem rótulos normativos)
     linhas_analise = []
-    
     if temas_compartilhados:
-        linhas_analise.append(f"**✅ Temas compartilhados: {len(temas_compartilhados)}**")
-        linhas_analise.append("")
-        
+        linhas_analise.append(f"**Temas compartilhados ({len(temas_compartilhados)}):**")
         temas_ord = sorted(
             temas_compartilhados,
             key=lambda t: convergencia_por_tema[t]["convergencia"],
-            reverse=True
+            reverse=True,
         )
-        
         for tema in temas_ord:
             info = convergencia_por_tema[tema]
-            conv = info["convergencia"]
-            
-            if conv >= 80:
-                emoji = "🟢"
-                status = "Forte alinhamento"
-            elif conv >= 50:
-                emoji = "🟡"
-                status = "Alinhamento moderado"
+            pc, pnp = info["pct_causador"], info["pct_negociador"]
+            diff = abs(pc - pnp)
+            if diff <= 5.0:
+                dinamica = "Proporção equilibrada"
+            elif pc > pnp:
+                dinamica = (
+                    "Maior foco do Causador (tema de risco não espelhado na mesma intensidade)"
+                    if info["tipo"] == "risco"
+                    else "Maior foco do Causador"
+                )
             else:
-                emoji = "🔴"
-                status = "Fraco alinhamento"
-            
+                dinamica = "Maior foco do Negociador"
+
             linhas_analise.append(
-                f"{emoji} **{tema}** — {status} ({conv:.0f}%)\n"
-                f"  Causador: {info['score_causador']:.2f} | Negociador: {info['score_negociador']:.2f}"
+                f"- **{tema}** (`{info['tipo']}`) — {dinamica} ({info['convergencia']:.0f}%) | "
+                f"Foco Causador: **{pc:.1f}%** · Foco Negociador: **{pnp:.1f}%**"
             )
     else:
         linhas_analise.append("⚠️ **Nenhum tema compartilhado detectado.**")
-    
-    linhas_analise.append("")
-    
+
     if temas_exclusivos_c:
-        linhas_analise.append(f"**🔴 Temas só do causador: {len(temas_exclusivos_c)}**")
+        linhas_analise.append("")
+        linhas_analise.append(f"**Temas só do causador ({len(temas_exclusivos_c)}):**")
         for tema in sorted(temas_exclusivos_c):
-            score = next((t["score"] for t in temas_causador if t["categoria"] == tema), 0)
-            linhas_analise.append(f"  • {tema} (score: {score:.2f})")
-        linhas_analise.append("")
-    
+            info = todos_temas[tema]
+            linhas_analise.append(f"- {tema} (`{info['tipo']}`) — Foco: **{info['pct_causador']:.1f}%**")
+
     if temas_exclusivos_np:
-        linhas_analise.append(f"**🟢 Temas só do negociador: {len(temas_exclusivos_np)}**")
-        for tema in sorted(temas_exclusivos_np):
-            score = next((t["score"] for t in temas_negociador if t["categoria"] == tema), 0)
-            linhas_analise.append(f"  • {tema} (score: {score:.2f})")
         linhas_analise.append("")
-    
+        linhas_analise.append(f"**Temas só do negociador ({len(temas_exclusivos_np)}):**")
+        for tema in sorted(temas_exclusivos_np):
+            info = todos_temas[tema]
+            linhas_analise.append(f"- {tema} (`{info['tipo']}`) — Foco: **{info['pct_negociador']:.1f}%**")
+
     return {
         "convergencia_geral": convergencia_geral,
+        "convergencia_global": convergencia_global,
+        "convergencia_construtiva": convergencia_construtiva,
+        "cobertura_jaccard": cobertura_jaccard,
+        "similaridade_cosseno": similaridade_cosseno,
         "temas_compartilhados": list(temas_compartilhados),
         "temas_exclusivos_causador": list(temas_exclusivos_c),
         "temas_exclusivos_negociador": list(temas_exclusivos_np),
         "convergencia_por_tema": convergencia_por_tema,
+        "todos_temas": todos_temas,
         "analise_detalhada": "\n".join(linhas_analise)
     }
 
 
 def gerar_tabela_convergencia_tematica(convergencia_data):
     """
-    Gera tabela formatada com convergência por tema.
+    Gera tabela formatada com todos os temas (compartilhados e exclusivos) e foco proporcional (%).
     """
     import pandas as pd
-    
+
+    fonte = convergencia_data.get("todos_temas") or convergencia_data.get("convergencia_por_tema", {})
+    ordem_status = {"Só Causador": 0, "Compartilhado": 1, "Só Negociador": 2}
+    itens = sorted(
+        fonte.items(),
+        key=lambda kv: (ordem_status.get(kv[1].get("status", "Compartilhado"), 1), -kv[1].get("pct_causador", 0.0)),
+    )
+
     df_dados = []
-    for tema, info in convergencia_data["convergencia_por_tema"].items():
+    for tema, info in itens:
         df_dados.append({
             "Tema": tema,
-            "Causador": f"{info['score_causador']:.2f}",
-            "Negociador": f"{info['score_negociador']:.2f}",
+            "Origem": info.get("status", "Compartilhado"),
+            "Foco Causador (%)": f"{info.get('pct_causador', info['score_causador']):.1f}%",
+            "Foco Negociador (%)": f"{info.get('pct_negociador', info['score_negociador']):.1f}%",
             "Convergência (%)": f"{info['convergencia']:.1f}%",
-            "Tipo": info["tipo"]
+            "Tipo": info["tipo"],
         })
-    
+
     return pd.DataFrame(df_dados)
 
 
