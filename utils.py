@@ -112,6 +112,37 @@ def series_tecnica_normalizada(serie: pd.Series) -> pd.Series:
     return out.replace("", pd.NA)
 
 
+def normalizar_reacao_atitude(val) -> int | None:
+    """Converte a reação do causador para -1 (negativa), 0 (neutra), 1 (positiva) ou None."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    if isinstance(val, list):
+        val = val[0] if val else None
+        if val is None:
+            return None
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "none", "n/d", "inaudível", "inaudivel"):
+        return None
+    try:
+        num = float(s.replace(",", "."))
+        if num == -1.0:
+            return -1
+        if num == 0.0:
+            return 0
+        if num == 1.0:
+            return 1
+    except ValueError:
+        pass
+    s_low = s.lower()
+    if "🔴" in s or "negativa" in s_low:
+        return -1
+    if "⚪" in s or "neutra" in s_low:
+        return 0
+    if "🟢" in s or "positiva" in s_low:
+        return 1
+    return None
+
+
 # ============================================================
 # TRATAMENTO DE VALORES (AIRTABLE)
 # ============================================================

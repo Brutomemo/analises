@@ -804,18 +804,6 @@ def render_apa(df_quali, df_tec):
                                 st.session_state.pop(efet_key, None)
                                 st.info("Nenhuma técnica registrada para esta ocorrência.")
                             else:
-                                def normalizar_reacao(val):
-                                    if val is None:
-                                        return None
-                                    s = str(val).strip()
-                                    if s in ["-1", "-1.0", "🔴 Reação Negativa", "Reação Negativa"]:
-                                        return -1
-                                    elif s in ["0", "0.0", "⚪ Reação Neutra", "Reação Neutra"]:
-                                        return 0
-                                    elif s in ["1", "1.0", "🟢 Reação Positiva", "Reação Positiva"]:
-                                        return 1
-                                    return None
-
                                 col_reacao = next(
                                     (
                                         c
@@ -834,7 +822,7 @@ def render_apa(df_quali, df_tec):
                                     st.warning("⚠️ Coluna TÉCNICAS não encontrada.")
                                 else:
                                     df_tec_apa["_reacao_num"] = (
-                                        df_tec_apa[col_reacao].apply(normalizar_reacao)
+                                        df_tec_apa[col_reacao].apply(utils.normalizar_reacao_atitude)
                                         if col_reacao
                                         else None
                                     )

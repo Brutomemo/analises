@@ -58,6 +58,80 @@ def somar_tempos_segundos(serie):
     return f"{h:02d}h {m:02d}m"
 
 
+def _calcular_efetividade_tecnicas(
+    df_tec_src: pd.DataFrame,
+    col_tecnica: str,
+    col_reacao: str,
+    peso_prior: int = 5,
+) -> tuple[pd.DataFrame, dict]:
+    """Calcula métricas de efetividade por técnica canônica com suavização Empirical Bayes."""
+    df_ef = df_tec_src.copy()
+    df_ef["_reacao_num"] = df_ef[col_reacao].apply(utils.normalizar_reacao_atitude)
+    df_ef["_tecnica_norm"] = utils.series_tecnica_normalizada(df_ef[col_tecnica])
+    df_ef = df_ef.dropna(subset=["_tecnica_norm"])
+
+    if df_ef.empty:
+        return pd.DataFrame(), {
+            "total_usos": 0, "total_positivas": 0, "total_neutras": 0,
+            "total_negativas": 0, "total_inaudivel": 0, "observados_total": 0,
+            "score_geral": 0.0,
+        }
+
+    total_pos_g = int((df_ef["_reacao_num"] == 1).sum())
+    total_neu_g = int((df_ef["_reacao_num"] == 0).sum())
+    total_neg_g = int((df_ef["_reacao_num"] == -1).sum())
+    total_inaud_g = int(df_ef["_reacao_num"].isna().sum())
+    obs_total_g = total_pos_g + total_neu_g + total_neg_g
+    score_geral = round(((total_pos_g - total_neg_g) / max(1, obs_total_g)) * 100, 1)
+
+    resumo = []
+    for tecnica, grupo in df_ef.groupby("_tecnica_norm"):
+        total = int(len(grupo))
+        positivo = int((grupo["_reacao_num"] == 1).sum())
+        neutro = int((grupo["_reacao_num"] == 0).sum())
+        negativo = int((grupo["_reacao_num"] == -1).sum())
+        inaud = int(grupo["_reacao_num"].isna().sum())
+        observados = positivo + neutro + negativo
+
+        if observados > 0:
+            score = round(((positivo - negativo) / observados) * 100, 1)
+            score_ajustado = round(
+                ((observados * score) + (peso_prior * score_geral)) / (observados + peso_prior),
+                1,
+            )
+        else:
+            score = None
+            score_ajustado = None
+
+        resumo.append({
+            "Técnica": tecnica,
+            "Total": total,
+            "Observados": observados,
+            "Positivas": positivo,
+            "Neutras": neutro,
+            "Negativas": negativo,
+            "Inaudível": inaud,
+            "Score": score,
+            "Score Ajustado": score_ajustado,
+        })
+
+    df_resumo = pd.DataFrame(resumo).sort_values(
+        by=["Score Ajustado", "Observados"],
+        ascending=[False, False],
+        na_position="last",
+    )
+    totais = {
+        "total_usos": int(df_resumo["Total"].sum()),
+        "total_positivas": total_pos_g,
+        "total_neutras": total_neu_g,
+        "total_negativas": total_neg_g,
+        "total_inaudivel": total_inaud_g,
+        "observados_total": obs_total_g,
+        "score_geral": score_geral,
+    }
+    return df_resumo, totais
+
+
 def _coluna_data_ocorrencia(df):
     return next(
         (c for c in ("Data da ocorrência", "Data", "DATA", "data_ocorrencia") if c in df.columns),
@@ -604,193 +678,224 @@ def render_serie_historica(df_quali):
                 )
 
                 if col_tecnica and col_reacao:
+                    df_resumo_tec, totais_ef = _calcular_efetividade_tecnicas(
+                        df_tec_filt, col_tecnica, col_reacao
+                    )
 
-                    def normalizar_reacao(val):
-                        if val is None:
-                            return None
-                        s = str(val).strip()
-                        if any(x in s for x in ["-1", "-1.0", "🔴", "Negativa", "negativa"]):
-                            return -1
-                        elif any(x in s for x in ["0", "0.0", "⚪", "Neutra", "neutra"]):
-                            return 0
-                        elif any(x in s for x in ["1", "1.0", "🟢", "Positiva", "positiva"]):
-                            return 1
-                        else:
-                            return None
+                    if df_resumo_tec.empty:
+                        st.info("⚠️ Nenhuma técnica válida encontrada para calcular efetividade.")
+                    else:
+                        # ── SCORECARD GERAL ───────────────────────────────────
+                        st.markdown("### ✔️ Resumo Geral")
 
-                    df_ef = df_tec_filt.copy()
-                    df_ef['_reacao_num'] = df_ef[col_reacao].apply(normalizar_reacao)
-                    df_ef['_tecnica_norm'] = utils.series_tecnica_normalizada(df_ef[col_tecnica])
-                    df_ef = df_ef.dropna(subset=['_tecnica_norm'])
+                        total_usos = totais_ef["total_usos"]
+                        total_positivo = totais_ef["total_positivas"]
+                        total_negativo = totais_ef["total_negativas"]
+                        total_inaud = totais_ef["total_inaudivel"]
+                        observados_total = totais_ef["observados_total"]
+                        score_geral = totais_ef["score_geral"]
+                        pct_pos = (total_positivo / observados_total * 100) if observados_total > 0 else 0.0
+                        pct_neg = (total_negativo / observados_total * 100) if observados_total > 0 else 0.0
 
-                    # ── Agrupar por técnica (nome canônico) ───────────────
-                    resumo = []
-                    for tecnica, grupo in df_ef.groupby('_tecnica_norm'):
-                        total    = len(grupo)
-                        positivo = (grupo['_reacao_num'] == 1).sum()
-                        neutro   = (grupo['_reacao_num'] == 0).sum()
-                        negativo = (grupo['_reacao_num'] == -1).sum()
-                        inaud    = grupo['_reacao_num'].isna().sum()
+                        col_eg1, col_eg2, col_eg3, col_eg4 = st.columns(4)
+                        with col_eg1:
+                            st.metric(
+                                'Total de Usos',
+                                total_usos,
+                                delta=f"{observados_total} obs. | {total_inaud} inaud.",
+                                delta_color="off",
+                                help="Usos totais registrados (observados com reação + inaudíveis/N/D).",
+                            )
+                        with col_eg2:
+                            st.metric(
+                                'Positivas',
+                                total_positivo,
+                                delta=f"{pct_pos:.1f}% das observadas",
+                                delta_color="off",
+                            )
+                        with col_eg3:
+                            st.metric(
+                                'Negativas',
+                                total_negativo,
+                                delta=f"{pct_neg:.1f}% das observadas",
+                                delta_color="off",
+                            )
+                        with col_eg4:
+                            st.metric(
+                                'Score Geral',
+                                f'{score_geral:+.1f}%',
+                                help="Saldo líquido: (Positivas - Negativas) ÷ Reações Observadas × 100.",
+                            )
 
-                        observados = positivo + neutro + negativo
-                        if observados > 0:
-                            score = round(((positivo - negativo) / observados) * 100, 1)
-                        else:
-                            score = None
+                        # ── TABELA + GRÁFICO ──────────────────────────────────
+                        st.markdown("### ✔️ Efetividade por Técnica")
 
-                        resumo.append({
-                            "Técnica":      tecnica,
-                            "Total":        total,
-                            "Positivas":    int(positivo),
-                            "Neutras":      int(neutro),
-                            "Negativas":    int(negativo),
-                            "Inaudível":    int(inaud),
-                            "Score":        score
-                        })
+                        col_ef1, col_ef2 = st.columns([1.15, 1.85])
 
-                    df_resumo_tec = pd.DataFrame(resumo).sort_values("Score", ascending=False, na_position='last')
+                        with col_ef1:
+                            st.dataframe(
+                                df_resumo_tec[
+                                    ['Técnica', 'Observados', 'Positivas', 'Negativas', 'Inaudível', 'Score', 'Score Ajustado']
+                                ].head(10),
+                                use_container_width=True,
+                                hide_index=True,
+                                column_config={
+                                    "Score": st.column_config.NumberColumn("Score (%)", format="%+.1f%%"),
+                                    "Score Ajustado": st.column_config.NumberColumn(
+                                        "Score Ajustado (%)",
+                                        format="%+.1f%%",
+                                        help="Score suavizado pelo tamanho da amostra (Empirical Bayes, prior=5) para evitar viés em técnicas com poucos usos.",
+                                    ),
+                                },
+                            )
 
-                    # ── SCORECARD GERAL ───────────────────────────────────
-                    st.markdown("### ✔️ Resumo Geral")
+                        with col_ef2:
+                            # ── GRÁFICO BARRAS EMPILHADAS ──
+                            tecnicas  = df_resumo_tec["Técnica"].tolist()
+                            positivos = df_resumo_tec["Positivas"].tolist()
+                            neutros   = df_resumo_tec["Neutras"].tolist()
+                            negativos = df_resumo_tec["Negativas"].tolist()
 
-                    total_usos     = int(df_resumo_tec["Total"].sum())
-                    total_positivo = int(df_resumo_tec["Positivas"].sum())
-                    total_negativo = int(df_resumo_tec["Negativas"].sum())
-                    observados_total = total_positivo + int(df_resumo_tec["Neutras"].sum()) + total_negativo
-                    score_geral    = round(((total_positivo - total_negativo) / max(1, observados_total)) * 100, 1)
+                            fig_barras = go.Figure()
 
-                    col_eg1, col_eg2, col_eg3, col_eg4 = st.columns(4)
-                    with col_eg1:
-                        st.metric('Total de Usos', total_usos)
-                    with col_eg2:
-                        st.metric('Positivas', total_positivo, delta='🟢')
-                    with col_eg3:
-                        st.metric('Negativas', total_negativo, delta='🔴')
-                    with col_eg4:
-                        st.metric('Score Geral', f'{score_geral:+.1f}%')
+                            fig_barras.add_trace(go.Bar(
+                                name="🟢 Positiva",
+                                x=tecnicas, y=positivos,
+                                marker_color="#10b981"
+                            ))
+                            fig_barras.add_trace(go.Bar(
+                                name="⚪ Neutra",
+                                x=tecnicas, y=neutros,
+                                marker_color="#6b7280"
+                            ))
+                            fig_barras.add_trace(go.Bar(
+                                name="🔴 Negativa",
+                                x=tecnicas, y=negativos,
+                                marker_color="#ef4444"
+                            ))
 
-                    # ── TABELA + GRÁFICO ──────────────────────────────────
-                    st.markdown("### ✔️ Efetividade por Técnica")
-
-                    col_ef1, col_ef2 = st.columns([1, 2])
-
-                    with col_ef1:
-                        st.dataframe(
-                            df_resumo_tec[['Técnica', 'Total', 'Positivas', 'Negativas', 'Score']].head(10),
-                            use_container_width=True,
-                            hide_index=True
-                        )
-
-                    with col_ef2:
-                        # ── GRÁFICO BARRAS EMPILHADAS (igual Aba Individual) ──
-                        tecnicas  = df_resumo_tec["Técnica"].tolist()
-                        positivos = df_resumo_tec["Positivas"].tolist()
-                        neutros   = df_resumo_tec["Neutras"].tolist()
-                        negativos = df_resumo_tec["Negativas"].tolist()
-
-                        fig_barras = go.Figure()
-
-                        fig_barras.add_trace(go.Bar(
-                            name="🟢 Positiva",
-                            x=tecnicas, y=positivos,
-                            marker_color="#10b981"
-                        ))
-                        fig_barras.add_trace(go.Bar(
-                            name="⚪ Neutra",
-                            x=tecnicas, y=neutros,
-                            marker_color="#6b7280"
-                        ))
-                        fig_barras.add_trace(go.Bar(
-                            name="🔴 Negativa",
-                            x=tecnicas, y=negativos,
-                            marker_color="#ef4444"
-                        ))
-
-                        fig_barras.update_layout(
-                            barmode="stack",
-                            paper_bgcolor="rgba(0,0,0,0)",
-                            plot_bgcolor="rgba(0,0,0,0)",
-                            font=dict(color="#fff"),
-                            legend=dict(
+                            fig_barras.update_layout(
+                                barmode="stack",
+                                paper_bgcolor="rgba(0,0,0,0)",
+                                plot_bgcolor="rgba(0,0,0,0)",
                                 font=dict(color="#fff"),
-                                bgcolor="rgba(0,0,0,0.4)"
-                            ),
-                            xaxis=dict(tickfont=dict(color="#FFD700"), gridcolor="#333"),
-                            yaxis=dict(tickfont=dict(color="#aaa"), gridcolor="#333"),
-                            height=420,
-                            margin=dict(t=20, b=120, l=40, r=40)
-                        )
-
-                        st.plotly_chart(fig_barras, use_container_width=True)
-
-                    # ── LEITURA OPERACIONAL ───────────────────────────────
-                    st.markdown("---")
-                    st.markdown("### ✔️ Leitura Operacional")
-
-                    # Só técnicas com pelo menos 2 usos observados
-                    df_com_score = df_resumo_tec[
-                        df_resumo_tec["Score"].notna() &
-                        (df_resumo_tec["Total"] >= 2)
-                    ]
-                    if df_com_score.empty:
-                        df_com_score = df_resumo_tec[df_resumo_tec["Score"].notna()]
-
-                    if not df_com_score.empty:
-
-                        # Mais efetiva
-                        score_maximo = df_com_score["Score"].max()
-                        tecnicas_maximas = df_com_score[df_com_score["Score"] == score_maximo]
-
-                        if len(tecnicas_maximas) == 1:
-                            melhor = tecnicas_maximas.iloc[0]
-                            txt_melhor = (
-                                f"✅ <strong>Técnica mais efetiva:</strong> {melhor['Técnica']} "
-                                f"— Score {melhor['Score']:+.1f}% "
-                                f"({int(melhor['Positivas'])} positivas / {int(melhor['Total'])} usos)"
-                            )
-                        else:
-                            tecnicas_nomes = ", ".join(tecnicas_maximas['Técnica'].tolist())
-                            txt_melhor = (
-                                f"✅ <strong>Técnicas mais efetivas (empate):</strong> {tecnicas_nomes} "
-                                f"— Score {score_maximo:+.1f}%"
+                                legend=dict(
+                                    font=dict(color="#fff"),
+                                    bgcolor="rgba(0,0,0,0.4)"
+                                ),
+                                xaxis=dict(tickfont=dict(color="#FFD700"), gridcolor="#333"),
+                                yaxis=dict(tickfont=dict(color="#aaa"), gridcolor="#333", title="Reações observadas"),
+                                height=420,
+                                margin=dict(t=20, b=120, l=40, r=40)
                             )
 
-                        st.markdown(f"""
-                        <div style='background:rgba(16,185,129,0.08);padding:12px;border-radius:8px;border-left:3px solid #10b981;margin-bottom:10px;'>
-                        <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_melhor}</p>
-                        </div>
-                        """, unsafe_allow_html=True)
+                            st.plotly_chart(fig_barras, use_container_width=True)
 
-                        # Menos efetiva
-                        score_minimo = df_com_score["Score"].min()
-                        tecnicas_minimas = df_com_score[df_com_score["Score"] == score_minimo]
+                        # ── LEITURA OPERACIONAL ───────────────────────────────
+                        st.markdown("---")
+                        st.markdown("### ✔️ Leitura Operacional")
 
-                        if len(tecnicas_minimas) == 1:
-                            pior = tecnicas_minimas.iloc[0]
-                            txt_pior = (
-                                f"⚠️ <strong>Técnica menos efetiva:</strong> {pior['Técnica']} "
-                                f"— Score {pior['Score']:+.1f}% "
-                                f"({int(pior['Negativas'])} negativas / {int(pior['Total'])} usos)"
-                            )
-                        else:
-                            tecnicas_nomes = ", ".join(tecnicas_minimas['Técnica'].tolist())
-                            txt_pior = (
-                                f"⚠️ <strong>Técnicas menos efetivas (empate):</strong> {tecnicas_nomes} "
-                                f"— Score {score_minimo:+.1f}%"
-                            )
+                        # Exige amostra mínima robusta (>= 5 observados; fallback gradual em filtros pequenos)
+                        df_com_score = df_resumo_tec[
+                            df_resumo_tec["Score Ajustado"].notna() &
+                            (df_resumo_tec["Observados"] >= 5)
+                        ]
+                        min_obs_usado = 5
+                        if df_com_score.empty:
+                            df_com_score = df_resumo_tec[
+                                df_resumo_tec["Score Ajustado"].notna() &
+                                (df_resumo_tec["Observados"] >= 2)
+                            ]
+                            min_obs_usado = 2
+                        if df_com_score.empty:
+                            df_com_score = df_resumo_tec[df_resumo_tec["Score Ajustado"].notna()]
+                            min_obs_usado = 1
 
-                        st.markdown(f"""
-                        <div style='background:rgba(239,68,68,0.08);padding:12px;border-radius:8px;border-left:3px solid #ef4444;margin-bottom:10px;'>
-                        <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_pior}</p>
-                        </div>
-                        """, unsafe_allow_html=True)
+                        if not df_com_score.empty:
+                            # Mais efetiva (pelo Score Ajustado)
+                            score_maximo = df_com_score["Score Ajustado"].max()
+                            tecnicas_maximas = df_com_score[df_com_score["Score Ajustado"] == score_maximo]
 
-                    st.markdown("""
-                    **Interpretação:**
-                    - **Score > 50%** = Técnica efetiva (mais sucessos que fracassos)
-                    - **Score próximo a 0%** = Técnica neutra (sucessos ≈ fracassos)
-                    - **Score < -50%** = Técnica contraproducente (mais fracassos que sucessos)
-                    """)
+                            if len(tecnicas_maximas) == 1:
+                                melhor = tecnicas_maximas.iloc[0]
+                                txt_melhor = (
+                                    f"✅ <strong>Técnica mais efetiva (N ≥ {min_obs_usado}):</strong> {melhor['Técnica']} "
+                                    f"— Score {melhor['Score']:+.1f}% (Ajustado {melhor['Score Ajustado']:+.1f}%) · "
+                                    f"{int(melhor['Positivas'])} positivas / {int(melhor['Observados'])} observadas"
+                                )
+                            else:
+                                tecnicas_nomes = ", ".join(tecnicas_maximas['Técnica'].tolist())
+                                txt_melhor = (
+                                    f"✅ <strong>Técnicas mais efetivas (empate, N ≥ {min_obs_usado}):</strong> {tecnicas_nomes} "
+                                    f"— Score Ajustado {score_maximo:+.1f}%"
+                                )
+
+                            st.markdown(f"""
+                            <div style='background:rgba(16,185,129,0.08);padding:12px;border-radius:8px;border-left:3px solid #10b981;margin-bottom:10px;'>
+                            <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_melhor}</p>
+                            </div>
+                            """, unsafe_allow_html=True)
+
+                            # Menos efetiva (pelo Score Ajustado)
+                            score_minimo = df_com_score["Score Ajustado"].min()
+                            tecnicas_minimas = df_com_score[df_com_score["Score Ajustado"] == score_minimo]
+
+                            if len(tecnicas_minimas) == 1:
+                                pior = tecnicas_minimas.iloc[0]
+                                txt_pior = (
+                                    f"⚠️ <strong>Técnica menos efetiva (N ≥ {min_obs_usado}):</strong> {pior['Técnica']} "
+                                    f"— Score {pior['Score']:+.1f}% (Ajustado {pior['Score Ajustado']:+.1f}%) · "
+                                    f"{int(pior['Negativas'])} negativas / {int(pior['Observados'])} observadas"
+                                )
+                            else:
+                                tecnicas_nomes = ", ".join(tecnicas_minimas['Técnica'].tolist())
+                                txt_pior = (
+                                    f"⚠️ <strong>Técnicas menos efetivas (empate, N ≥ {min_obs_usado}):</strong> {tecnicas_nomes} "
+                                    f"— Score Ajustado {score_minimo:+.1f}%"
+                                )
+
+                            st.markdown(f"""
+                            <div style='background:rgba(239,68,68,0.08);padding:12px;border-radius:8px;border-left:3px solid #ef4444;margin-bottom:10px;'>
+                            <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_pior}</p>
+                            </div>
+                            """, unsafe_allow_html=True)
+
+                        st.markdown("""
+                        **Faixas de Interpretação:**
+                        - **Score > +50%** = Alta efetividade (ampla maioria de reações positivas)
+                        - **+15% a +50%** = Efetividade moderada (saldo positivo de reações)
+                        - **-15% a +15%** = Neutra / equilibrada (sucessos ≈ fracassos)
+                        - **Score < -15%** = Alerta / contraproducente (predomínio de reações negativas)
+                        """)
+
+                        with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido)", expanded=False):
+                            st.markdown("""
+**1. O que é o Score de Efetividade (-100% a +100%)?**  
+Cada vez que uma técnica é aplicada, observa-se a reação imediata do causador: **Positiva (+1)**, **Neutra (0)** ou **Negativa (-1)**.  
+O Score mostra o **saldo líquido** entre acertos e reações negativas:
+- **`+100%`**: todas as reações observadas foram positivas.
+- **`0%`**: empate entre reações positivas e negativas (ou todas neutras).
+- **`-100%`**: todas as reações observadas foram negativas.
+
+**2. Por que existe o "Score Ajustado"?**  
+Imagine uma técnica usada apenas **1 vez** com reação positiva: o Score bruto dela seria **`+100%`**, mas com apenas 1 caso não dá para ter certeza estatística.  
+O **Score Ajustado** pondera a nota pelo volume de usos observados: quanto **mais vezes** uma técnica foi testada, mais o Score Ajustado se aproxima do Score real; técnicas com poucos usos são puxadas suavemente para a média geral para evitar falsos campeões no topo da tabela.
+
+**3. O que significam "Observados" e "Inaudível"?**  
+Registros sem áudio claro (**Inaudível**) ou sem anotação não entram no cálculo do Score para não distorcer a nota da técnica — apenas as reações **Observadas** entram na conta.
+
+**4. Como ler o gráfico de barras empilhadas:**  
+- Cada **barra vertical** representa uma técnica.
+- A **altura total** da barra mostra quantas vezes a técnica teve reação observada.
+- As **cores** dentro da barra mostram o resultado:
+  - 🟢 **Verde (Positiva):** reação favorável do causador.
+  - ⚪ **Cinza (Neutra):** reação sem avanço nem retrocesso.
+  - 🔴 **Vermelha (Negativa):** reação desfavorável ou de resistência.
+- **Leitura rápida:** barras **altas e majoritariamente verdes** representam as técnicas mais confiáveis e eficazes na prática; faixas **vermelhas** grandes merecem atenção tática.
+
+**5. Ponto de atenção:**  
+O Score mede a **reação imediata** após a técnica naquela interação, e não o desfecho isolado de toda a ocorrência (pois diferentes técnicas são escolhidas em momentos distintos de risco e em sequência).
+                            """)
 
                 else:
                     st.warning("⚠️ Colunas necessárias não encontradas (TÉCNICAS e ATITUDE).")
@@ -2504,7 +2609,7 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                 # COLETA 3: EFETIVIDADE DAS TÉCNICAS
                 # Por que: a IA precisa saber o score de cada técnica
                 #          (positivas vs negativas = efetiva ou não)
-                # Como:    classifica reações (-1, 0, +1) e calcula score
+                # Como:    reutiliza _calcular_efetividade_tecnicas (canônico)
                 # ═══════════════════════════════════════════════════════
                 efetividade = {}
 
@@ -2516,65 +2621,51 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                         )
 
                         if col_reacao:
-                            def _norm_reacao(val):
-                                if val is None:
-                                    return None
-                                s = str(val).strip()
-                                if any(x in s for x in ["-1", "🔴", "Negativa", "negativa"]):
-                                    return -1
-                                elif any(x in s for x in ["0", "⚪", "Neutra", "neutra"]):
-                                    return 0
-                                elif any(x in s for x in ["1", "🟢", "Positiva", "positiva"]):
-                                    return 1
-                                return None
-
-                            _df_ef = _df_tec_ia.copy()
-                            _df_ef['_reacao'] = _df_ef[col_reacao].apply(_norm_reacao)
-
-                            resumo_ef = []
-                            for tecnica, grupo in _df_ef.groupby(col_t):
-                                total = len(grupo)
-                                pos = int((grupo['_reacao'] == 1).sum())
-                                neu = int((grupo['_reacao'] == 0).sum())
-                                neg = int((grupo['_reacao'] == -1).sum())
-                                obs = pos + neu + neg
-                                score = round(((pos - neg) / obs) * 100, 1) if obs > 0 else None
-                                resumo_ef.append({
-                                    "tecnica": str(tecnica),
-                                    "total": total,
-                                    "positivas": pos,
-                                    "neutras": neu,
-                                    "negativas": neg,
-                                    "score": score,
-                                })
-
-                            resumo_ef.sort(
-                                key=lambda x: x['score'] if x['score'] is not None else -999,
-                                reverse=True
+                            df_res_ia, totais_ia = _calcular_efetividade_tecnicas(
+                                _df_tec_ia, col_t, col_reacao
                             )
 
-                            total_pos = sum(r['positivas'] for r in resumo_ef)
-                            total_neg = sum(r['negativas'] for r in resumo_ef)
-                            total_neu = sum(r['neutras'] for r in resumo_ef)
-                            total_obs = total_pos + total_neg + total_neu
-                            score_geral = round(
-                                ((total_pos - total_neg) / max(1, total_obs)) * 100, 1
-                            )
+                            if not df_res_ia.empty:
+                                resumo_ef = [
+                                    {
+                                        "tecnica": str(row["Técnica"]),
+                                        "total": int(row["Total"]),
+                                        "observados": int(row["Observados"]),
+                                        "positivas": int(row["Positivas"]),
+                                        "neutras": int(row["Neutras"]),
+                                        "negativas": int(row["Negativas"]),
+                                        "inaudivel": int(row["Inaudível"]),
+                                        "score": float(row["Score"]) if pd.notna(row["Score"]) else None,
+                                        "score_ajustado": float(row["Score Ajustado"]) if pd.notna(row["Score Ajustado"]) else None,
+                                    }
+                                    for _, row in df_res_ia.iterrows()
+                                ]
 
-                            efetividade = {
-                                "por_tecnica": resumo_ef,
-                                "score_geral": score_geral,
-                                "total_usos": sum(r['total'] for r in resumo_ef),
-                                "total_positivas": total_pos,
-                                "total_negativas": total_neg,
-                                "total_neutras": total_neu,
-                            }
+                                efetividade = {
+                                    "por_tecnica": resumo_ef,
+                                    "score_geral": totais_ia["score_geral"],
+                                    "total_usos": totais_ia["total_usos"],
+                                    "observados_total": totais_ia["observados_total"],
+                                    "total_positivas": totais_ia["total_positivas"],
+                                    "total_negativas": totais_ia["total_negativas"],
+                                    "total_neutras": totais_ia["total_neutras"],
+                                    "total_inaudivel": totais_ia["total_inaudivel"],
+                                }
 
-                            if resumo_ef:
-                                efetividade["tecnica_mais_efetiva"] = resumo_ef[0]["tecnica"]
-                                efetividade["score_mais_efetiva"] = resumo_ef[0]["score"]
-                                efetividade["tecnica_menos_efetiva"] = resumo_ef[-1]["tecnica"]
-                                efetividade["score_menos_efetiva"] = resumo_ef[-1]["score"]
+                                elegiveis = [
+                                    r for r in resumo_ef
+                                    if r["score_ajustado"] is not None and r["observados"] >= 5
+                                ] or [
+                                    r for r in resumo_ef
+                                    if r["score_ajustado"] is not None and r["observados"] >= 2
+                                ] or [
+                                    r for r in resumo_ef if r["score_ajustado"] is not None
+                                ]
+                                if elegiveis:
+                                    efetividade["tecnica_mais_efetiva"] = elegiveis[0]["tecnica"]
+                                    efetividade["score_mais_efetiva"] = elegiveis[0]["score"]
+                                    efetividade["tecnica_menos_efetiva"] = elegiveis[-1]["tecnica"]
+                                    efetividade["score_menos_efetiva"] = elegiveis[-1]["score"]
                 except Exception:
                     pass
 
