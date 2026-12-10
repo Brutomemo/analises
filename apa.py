@@ -995,10 +995,10 @@ def render_apa(df_quali, df_tec):
     if st.session_state.get('stats_calculados'):
         stats = st.session_state['stats_calculados']
 
-        tab_ng1, tab_ng2, tab_ng3, tab_ng4, tab_ng5, tab_ng6, tab_ng7, tab_ng8 = st.tabs([
+        tab_ng1, tab_ng2, tab_ng3, tab_ng4, tab_ng5, tab_ng6, tab_ng8 = st.tabs([
             "🔴 Causador", "🟢 Negociador Principal", "🔵 Negociador Secundário",
             "✔️ Análise Global", "✔️ Comparativo das Nuvens de Palavras",
-            "✔️ Convergência Temática", "✔️ Estado da Crise", "✔️ Detalhes da Transcrição"
+            "✔️ Convergência Temática", "✔️ Detalhes da Transcrição"
         ])
 
         with tab_ng1:
@@ -1115,66 +1115,6 @@ def render_apa(df_quali, df_tec):
                     st.markdown(conv_tematica['analise_detalhada'])
                 except Exception as e:
                     st.error(f"Erro ao analisar convergência temática: {str(e)[:80]}")
-
-        with tab_ng7:
-            st.markdown("""
-            <div class='info-card'>
-            <h5 style='color:#FFD700; margin-top:0;'>✔️ ESTADO DO CAUSADOR (APA)</h5>
-            <p style='color:#ccc; font-size:0.9rem;'>Análise estruturada do estado emocional/comportamental do causador.</p>
-            </div>""", unsafe_allow_html=True)
-            texto_c_raw = stats.get('texto_c_raw', '')
-            if texto_c_raw:
-                try:
-                    analise_crise = analise.analisar_crise_direcional(texto_c_raw, resolucao_tipo=stats.get('resolucao_tipo', 'desconhecida'))
-                    if analise_crise and 'sumario' in analise_crise:
-                        sumario            = analise_crise['sumario']
-                        risco_observado    = sumario.get('risco_observado')
-                        abertura_observada = sumario.get('abertura_observada')
-                        raiz_observada     = sumario.get('raiz_observada')
-                        volatilidade_index = sumario.get('volatilidade_index')
-                        intensidade_index  = sumario.get('intensidade_index')
-                        direcao_index      = sumario.get('direcao_index')
-                        classificacao      = sumario.get('classificacao')
-                        leitura            = sumario.get('leitura')
-                        resolucao_tipo     = stats.get('resolucao_tipo', 'desconhecida')
-                        st.markdown("### ✔️ Resumo da Análise")
-                        col1, col2, col3 = st.columns(3)
-                        with col1: st.metric("🔴 Risco Observado",    f"{risco_observado:.1f}%"    if risco_observado    is not None else "N/D")
-                        with col2: st.metric("🟢 Abertura Observada", f"{abertura_observada:.1f}%" if abertura_observada is not None else "N/D")
-                        with col3: st.metric("🟡 Raiz Observada",     f"{raiz_observada:.1f}%"     if raiz_observada     is not None else "N/D")
-                        col4, col5, col6 = st.columns(3)
-                        with col4: st.metric("⚡ Intensidade Global", f"{intensidade_index:.2f}"  if intensidade_index  is not None else "N/D")
-                        with col5: st.metric("➡️ Direção",            f"{direcao_index:+.2f}"     if direcao_index      is not None else "N/D")
-                        with col6: st.metric("✔️ Volatilidade",       f"{volatilidade_index:.2f}" if volatilidade_index is not None else "N/D")
-                        st.markdown("---")
-                        st.info(leitura)
-                        st.markdown("---")
-                        st.markdown("### ✔️ Padrão de Crise (Radar)")
-                        try:
-                            fig_crise = analise.gerar_radar_crise_individual(
-                                risco_observado    if risco_observado    is not None else 0,
-                                abertura_observada if abertura_observada is not None else 0,
-                                raiz_observada     if raiz_observada     is not None else 0,
-                                volatilidade_index if volatilidade_index is not None else 0
-                            )
-                            st.plotly_chart(fig_crise, use_container_width=True)
-                        except Exception as e:
-                            st.error(f"Erro ao gerar radar: {str(e)[:80]}")
-                        st.markdown("---")
-                        st.markdown("### ✔️ Leitura Operacional (Linguagem Acessível)")
-                        narrativa = analise.gerar_narrativa_crise(
-                            risco_observado=risco_observado or 0, abertura_observada=abertura_observada or 0,
-                            raiz_observada=raiz_observada or 0, intensidade_index=intensidade_index or 0,
-                            direcao_index=direcao_index or 0, volatilidade_index=volatilidade_index or 0,
-                            classificacao=classificacao or "INDETERMINADO", resolucao_tipo=resolucao_tipo
-                        )
-                        st.markdown(narrativa)
-                    else:
-                        st.warning("Não foi possível gerar análise de crise")
-                except Exception as e:
-                    st.error(f"Erro ao analisar crise: {str(e)[:80]}")
-            else:
-                st.warning("⚠️ Nenhuma transcrição disponível para análise")
 
         with tab_ng8:
             st.markdown("### Detalhes da Transcrição")
