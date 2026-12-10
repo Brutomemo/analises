@@ -186,7 +186,7 @@ def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[p
             alinhamento_comuns = 0.0
             cobertura_jaccard = 0.0
 
-        # ── Decomposição Tática por Tipo (Risco vs. Construtivos) ──
+        # ── Decomposição Direcional por Tipo (Risco vs. Construtivos) ──
         temas_c_const = [t for t in temas_c if t.get('tipo') != 'risco']
         temas_np_const = [t for t in temas_np if t.get('tipo') != 'risco']
         if temas_c_const and temas_np_const:
@@ -214,9 +214,9 @@ def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[p
         np_prot_prog = {c for c, tp in cats_np_tipo.items() if tp in ('protecao', 'progressão')}
 
         if risco_c:
-            redirecionamento_tatico = bool(risco_nao_espelhado and np_prot_prog)
+            redirecionamento_tematico = bool(risco_nao_espelhado and np_prot_prog)
         else:
-            redirecionamento_tatico = None
+            redirecionamento_tematico = None
 
         pontos_cegos = sum(
             1 for c, tp in cats_c_tipo.items()
@@ -233,7 +233,7 @@ def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[p
             'Compartilhados': n_comp,
             'So_Causador': n_exc_c,
             'So_Negociador': n_exc_np,
-            'Redirecionamento_Tatico': redirecionamento_tatico,
+            'Redirecionamento_Tematico': redirecionamento_tematico,
             'Pontos_Cegos': pontos_cegos,
         })
 
@@ -1005,7 +1005,7 @@ Registros sem áudio claro (**Inaudível**) ou sem anotação não entram no cá
   - 🟢 **Verde (Positiva):** reação favorável do causador.
   - ⚪ **Cinza (Neutra):** reação sem avanço nem retrocesso.
   - 🔴 **Vermelha (Negativa):** reação desfavorável ou de resistência.
-- **Leitura rápida:** barras **altas e majoritariamente verdes** representam as técnicas mais confiáveis e eficazes na prática; faixas **vermelhas** grandes merecem atenção tática.
+- **Leitura rápida:** barras **altas e majoritariamente verdes** representam as técnicas mais confiáveis e eficazes na prática; faixas **vermelhas** grandes merecem atenção operacional.
 
 **5. Ponto de atenção:**  
 O Score mede a **reação imediata** após a técnica naquela interação, e não o desfecho isolado de toda a ocorrência (pois diferentes técnicas são escolhidas em momentos distintos de risco e em sequência).
@@ -1217,7 +1217,7 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
 
                         serie_const = df_conv_agg['Convergencia_Construtiva'].dropna()
                         media_construtiva = float(serie_const.mean()) if not serie_const.empty else 0.0
-                        serie_redir = df_conv_agg['Redirecionamento_Tatico'].dropna()
+                        serie_redir = df_conv_agg['Redirecionamento_Tematico'].dropna()
                         n_com_risco = int(len(serie_redir))
                         n_redir = int(serie_redir.sum()) if n_com_risco > 0 else 0
                         taxa_redirecionamento = (n_redir / n_com_risco * 100) if n_com_risco > 0 else None
@@ -1262,21 +1262,21 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                                 + (f' ({n_excluidas} sem áudio/temas)' if n_excluidas > 0 else '')
                             )
 
-                        # ── LEITURA TÁTICA (RISCO VS. CONSTRUTIVOS) ────────────
-                        st.markdown("#### 🧭 Leitura Tática (Divergência Intencional vs. Escuta)")
+                        # ── LEITURA DIRECIONAL (RISCO VS. CONSTRUTIVOS) ────────
+                        st.markdown("#### 🧭 Leitura Direcional (Divergência Intencional vs. Escuta)")
                         col_tac1, col_tac2, col_tac3 = st.columns(3)
 
                         with col_tac1:
                             st.metric(
                                 'Convergência Construtiva',
                                 f'{media_construtiva:.1f}%',
-                                help="Sincronização apenas nos temas de Proteção, Contexto e Progressão (exclui temas de Risco, onde não espelhar é tática).",
+                                help="Sincronização apenas nos temas de Proteção, Contexto e Progressão (exclui temas de Risco, onde não espelhar pode ser intencional).",
                             )
                             st.caption('Sem penalizar desvio em Risco')
 
                         with col_tac2:
                             st.metric(
-                                'Redirecionamento Tático',
+                                'Redirecionamento Temático',
                                 f'{taxa_redirecionamento:.0f}%' if taxa_redirecionamento is not None else 'N/D',
                                 help="Percentual das APAs com fala de risco em que o negociador evitou espelhar o risco e conduziu para proteção/progressão.",
                             )
@@ -1388,10 +1388,10 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
 
                         with st.expander("📚 O que significam esses números? (Guia rápido para leigos)", expanded=False):
                             st.markdown(f"""
-**1️⃣ Convergência Global vs. Convergência Construtiva e Redirecionamento Tático**
+**1️⃣ Convergência Global vs. Convergência Construtiva e Redirecionamento Temático**
 - **Convergência Global ({media_conv:.1f}%):** mede o quanto negociador e causador falam dos **mesmos assuntos com a mesma intensidade**, descontando qualquer tema ignorado por um dos lados.
-- **Convergência Construtiva ({media_construtiva:.1f}%):** mede a sincronização **apenas nos temas de Proteção, Contexto e Progressão** — ou seja, **sem penalizar** quando o negociador evita intencionalmente repetir temas de risco/letalidade.
-- **Redirecionamento Tático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** quando o causador traz um tema de risco (ex.: ideação suicida), mostra em quantas ocorrências o negociador **não espelhou** o risco e **puxou a conversa para proteção ou progressão**.
+- **Convergência Construtiva ({media_construtiva:.1f}%):** mesma leitura, mas considerando **apenas os temas de Proteção, Contexto e Progressão** — ou seja, **sem penalizar** quando o negociador evita intencionalmente repetir temas de risco/letalidade.
+- **Redirecionamento Temático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** quando o causador traz um tema de risco (ex.: ideação suicida), mostra em quantas ocorrências o negociador **não espelhou** o risco e **puxou a conversa para proteção ou progressão**.
 - **Pontos Cegos ({media_pontos_cegos:.1f} temas/APA):** temas de contexto ou proteção que o causador mencionou, mas que ficaram sem resposta do negociador.
 - **Cobertura / Jaccard ({media_jaccard:.1f}%):** porcentagem de assuntos em comum sobre todos os assuntos levantados na ocorrência.
 
@@ -1526,7 +1526,7 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
 Ele compara os temas identificados nas falas do **causador** e do **negociador principal** para observar padrões de comportamento:
 - **Convergência Global ({media_conv:.1f}%):** proporção de temas em comum ponderada pelo alinhamento de frequência entre os dois lados.
 - **Convergência Construtiva ({media_construtiva:.1f}%):** mesma leitura, mas considerando apenas temas de **Proteção, Contexto e Progressão** (sem contar temas de Risco).
-- **Redirecionamento Tático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** frequência com que, diante de falas de risco do causador, o negociador não repetiu o tema de risco e abordou temas de proteção ou progressão.
+- **Redirecionamento Temático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** frequência com que, diante de falas de risco do causador, o negociador não repetiu o tema de risco e abordou temas de proteção ou progressão.
 - **Pontos Cegos ({media_pontos_cegos:.1f} temas/APA):** média de temas de contexto/proteção falados pelo causador que não apareceram na fala do negociador.
 
 **2. Como ler o Gráfico de Dispersão (cada bolinha = 1 APA):**
@@ -1535,7 +1535,7 @@ Ele compara os temas identificados nas falas do **causador** e do **negociador p
 - **Faixa cinza (Q1–Q3 = {q1_conv:.1f}% a {q3_conv:.1f}%):** concentra os **50% centrais** das ocorrências analisadas (comportamento típico da amostra).
   - Bolinha **acima da faixa cinza** = maior sobreposição temática que a maioria da amostra.
   - Bolinha **dentro da faixa cinza** = dentro do padrão central observado.
-  - Bolinha **abaixo da faixa cinza** = menor sobreposição temática que a maioria da amostra (pode indicar divergência tática intencional ou foco distinto).
+  - Bolinha **abaixo da faixa cinza** = menor sobreposição temática que a maioria da amostra (pode indicar divergência intencional ou foco distinto).
 - **Linha vermelha tracejada ({media_conv:.1f}%):** Média da amostra.
 - **Linha verde pontilhada ({mediana_conv:.1f}%):** Mediana (metade das ocorrências fica acima e metade abaixo).
 
@@ -1558,7 +1558,7 @@ Ele compara os temas identificados nas falas do **causador** e do **negociador p
                             - **Negociador:** {filtro_neg_g} *(N = {n_amostras} APAs analisadas)*
                             - **Convergência Global:** Média {media_conv:.1f}% | Mediana {mediana_conv:.1f}% (Q1–Q3: {q1_conv:.1f}%–{q3_conv:.1f}%)
                             - **Convergência Construtiva (sem Risco):** Média {media_construtiva:.1f}%
-                            - **Redirecionamento Tático em Risco:** {txt_redir_neg}
+                            - **Redirecionamento Temático em Risco:** {txt_redir_neg}
                             - **Pontos Cegos (Média):** {media_pontos_cegos:.1f} temas de contexto/proteção não respondidos por APA
                             """)
 
@@ -1577,7 +1577,7 @@ Ele compara os temas identificados nas falas do **causador** e do **negociador p
                         - **Convergência Global:** Média **{media_conv:.1f}%** (DP ±{dp_conv:.1f}%) | Mediana **{mediana_conv:.1f}%** (Q1–Q3: {q1_conv:.1f}%–{q3_conv:.1f}%)
                         - **Convergência Construtiva (sem Risco):** Média **{media_construtiva:.1f}%**
                         - **Cobertura de Temas (Jaccard):** Média **{media_jaccard:.1f}%** (~{media_compartilhados:.1f} temas compartilhados/APA)
-                        - **Redirecionamento Tático diante de Risco:** observado em {txt_redir_geral} das ocorrências com fala de risco
+                        - **Redirecionamento Temático diante de Risco:** observado em {txt_redir_geral} das ocorrências com fala de risco
                         - **Pontos Cegos (Contexto/Proteção não respondidos):** média de **{media_pontos_cegos:.1f}** temas/APA
 
                         ---
@@ -2691,13 +2691,13 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                             convs = df_conv_ia['Convergencia'].values
                             dp_ia = float(df_conv_ia['Convergencia'].std(ddof=1)) if len(convs) > 1 else 0.0
                             s_const_ia = df_conv_ia['Convergencia_Construtiva'].dropna()
-                            s_redir_ia = df_conv_ia['Redirecionamento_Tatico'].dropna()
+                            s_redir_ia = df_conv_ia['Redirecionamento_Tematico'].dropna()
                             convergencia_dados = {
                                 "media": round(float(np.mean(convs)), 1),
                                 "mediana": round(float(np.median(convs)), 1),
                                 "desvio_padrao": round(dp_ia, 1),
                                 "convergencia_construtiva_media": round(float(s_const_ia.mean()), 1) if not s_const_ia.empty else None,
-                                "taxa_redirecionamento_tatico_pct": round(float(s_redir_ia.mean() * 100), 1) if not s_redir_ia.empty else None,
+                                "taxa_redirecionamento_tematico_pct": round(float(s_redir_ia.mean() * 100), 1) if not s_redir_ia.empty else None,
                                 "pontos_cegos_medio": round(float(df_conv_ia['Pontos_Cegos'].mean()), 1),
                                 "cobertura_jaccard_media": round(float(df_conv_ia['Cobertura_Jaccard'].mean()), 1),
                                 "alinhamento_comuns_media": round(float(df_conv_ia['Alinhamento_Comuns'].mean()), 1),
