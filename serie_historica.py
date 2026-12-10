@@ -1217,6 +1217,10 @@ def render_serie_historica(df_quali):
                         # Estratificação rápida por Tipologia
                         if "Tip_Limpa" in df_tec_filt.columns and df_tec_filt["Tip_Limpa"].nunique() > 1:
                             with st.expander("📊 Estratificação por Tipologia do Incidente", expanded=False):
+                                st.caption(
+                                    "Cada tipo de crise tem um nível próprio de tensão. Selecione uma tipologia para observar "
+                                    "se o comportamento das técnicas muda nesse contexto (observe sempre a coluna **Observados** e **APAs**)."
+                                )
                                 tips_disp = sorted([t for t in df_tec_filt["Tip_Limpa"].unique() if t != "N/D"])
                                 if tips_disp:
                                     tip_sel = st.selectbox(
@@ -1244,9 +1248,9 @@ def render_serie_historica(df_quali):
                                             },
                                         )
 
-                        # ── LEITURA OPERACIONAL ───────────────────────────────
+                        # ── LEITURA EXPLICATIVA ───────────────────────────────
                         st.markdown("---")
-                        st.markdown("### ✔️ Leitura Operacional")
+                        st.markdown("### ✔️ Leitura Explicativa")
 
                         df_com_score = df_cons[df_cons["Score"].notna()] if not df_cons.empty else df_resumo_tec[
                             df_resumo_tec["Score"].notna() & (df_resumo_tec["Observados"] >= 2)
@@ -1276,6 +1280,48 @@ def render_serie_historica(df_quali):
                             <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_pior}</p>
                             </div>
                             """, unsafe_allow_html=True)
+
+                        # Explicação em linguagem simples da Validação Estatística Controlada (GEE) e Estratificação
+                        if df_gee is not None and not df_gee.empty:
+                            ref_nome = info_gee.get("referencia", "referência basal")
+                            df_sig = df_gee[df_gee["p-valor"].notna() & (df_gee["p-valor"] < 0.05)]
+                            if not df_sig.empty:
+                                itens_sig = []
+                                for _, r_sig in df_sig.iterrows():
+                                    or_v = r_sig["Odds Ratio"]
+                                    if pd.notna(or_v):
+                                        if or_v >= 1.0:
+                                            pct_diff = (or_v - 1.0) * 100
+                                            itens_sig.append(
+                                                f"**{r_sig['Técnica']}** (`{or_v:.2f}x`, +{pct_diff:.0f}% de chance de reação positiva; p = {r_sig['p-valor']:.4f})"
+                                            )
+                                        else:
+                                            pct_diff = (1.0 - or_v) * 100
+                                            itens_sig.append(
+                                                f"**{r_sig['Técnica']}** (`{or_v:.2f}x`, −{pct_diff:.0f}% de chance de reação positiva; p = {r_sig['p-valor']:.4f})"
+                                            )
+                                txt_gee_resumo = (
+                                    f"Comparando técnicas aplicadas no **mesmo tipo de crise** e controlando por **quem negociou** "
+                                    f"em relação à **`{ref_nome}`** (técnica mais frequente): " + "; ".join(itens_sig) + ". "
+                                    "As demais técnicas com `p ≥ 0,05` mostram apenas tendências iniciais, ainda sem confirmação estatística suficiente."
+                                )
+                            else:
+                                txt_gee_resumo = (
+                                    f"Comparando técnicas no **mesmo tipo de crise** e controlando por **quem negociou** em relação à **`{ref_nome}`**, "
+                                    "nenhuma técnica apresentou diferença estatisticamente confirmada (`p < 0,05`) — ou seja, as variações observadas ainda podem refletir o tamanho da amostra."
+                                )
+                        else:
+                            txt_gee_resumo = (
+                                "A comparação controlada entre técnicas (descontando tipologia e negociador) requer mais registros neste filtro para gerar resultado estatístico."
+                            )
+
+                        st.markdown(f"""
+                        **🧪 O que mostra a Validação Estatística Controlada (para leigos):**  
+                        {txt_gee_resumo}
+
+                        **📊 Como ler a Estratificação por Tipologia do Incidente:**  
+                        Uma técnica pode ter reação diferente conforme a gravidade ou natureza da crise. Use o seletor de tipologia acima para verificar se o padrão se mantém em cada contexto — lembrando que resultados com apenas **1 ou 2 usos (`Observados`)** em uma única APA são indícios iniciais, não padrões consolidados.
+                        """)
 
                         with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido para leigos)", expanded=False):
                             st.markdown("""
