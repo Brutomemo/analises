@@ -244,17 +244,26 @@ def render_apa(df_quali, df_tec):
             datas_com_oca[-1] if datas_com_oca else date.today()
         )
 
+    def _on_todas_datas_change():
+        if st.session_state.get("f_todas_datas_visao"):
+            st.session_state["f_pills_datas_visao"] = None
+
     todas_datas = st.checkbox(
         "Todas as datas",
         value=True,
         key="f_todas_datas_visao",
         help="Marcado: ignora a data selecionada abaixo e mostra todas as ocorrências.",
+        on_change=_on_todas_datas_change,
     )
 
     data_visao = st.session_state.get("f_data_visao_seletiva")
 
     if datas_com_oca:
-        opcoes_datas = [d.strftime("%d/%m/%Y") for d in datas_com_oca]
+        _meses_pt = {
+            1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+            5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+            9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
+        }
 
         def _on_pill_data_visao():
             escolha = st.session_state.get("f_pills_datas_visao")
@@ -267,17 +276,92 @@ def render_apa(df_quali, df_tec):
             st.session_state["f_data_visao_seletiva"] = data_pill
             st.session_state["f_todas_datas_visao"] = False
 
-        # Rótulo fora; container limita ~3 linhas e habilita a seta de rolagem
-        st.markdown("**Selecionar data com registro**")
-        with st.container(height=110, border=False):
-            st.pills(
-                "Selecionar data com registro",
-                options=opcoes_datas,
-                key="f_pills_datas_visao",
-                label_visibility="collapsed",
-                help="Role a lista para ver mais datas. Ao escolher, o filtro da ocorrência é aplicado.",
-                on_change=_on_pill_data_visao,
+        if todas_datas:
+            rotulo_expander = (
+                f"📅 Selecionar data com registro — Todas as datas "
+                f"({len(datas_com_oca)} disponíveis)"
             )
+        elif isinstance(data_visao, date):
+            rotulo_expander = (
+                f"📅 Selecionar data com registro — Selecionada: "
+                f"{data_visao.strftime('%d/%m/%Y')}"
+            )
+        else:
+            rotulo_expander = "📅 Selecionar data com registro"
+
+        with st.expander(rotulo_expander, expanded=False):
+            anos_disponiveis = [str(y) for y in sorted({d.year for d in datas_com_oca})]
+            opcoes_ano = ["Todos"] + anos_disponiveis
+            if st.session_state.get("f_ano_busca_visao") not in opcoes_ano:
+                st.session_state["f_ano_busca_visao"] = "Todos"
+
+            col_ano, col_mes = st.columns([1.2, 1.8], vertical_alignment="bottom")
+            with col_ano:
+                if len(anos_disponiveis) <= 5:
+                    ano_sel = st.segmented_control(
+                        "Ano",
+                        options=opcoes_ano,
+                        key="f_ano_busca_visao",
+                        help="Filtre as datas disponíveis por ano.",
+                    ) or "Todos"
+                else:
+                    ano_sel = st.selectbox(
+                        "Ano",
+                        options=opcoes_ano,
+                        key="f_ano_busca_visao",
+                        help="Filtre as datas disponíveis por ano.",
+                    )
+
+            datas_por_ano = (
+                datas_com_oca
+                if ano_sel == "Todos"
+                else [d for d in datas_com_oca if str(d.year) == ano_sel]
+            )
+
+            meses_nums = sorted({d.month for d in datas_por_ano})
+            mapa_meses: dict[str, int | None] = {"Todos": None}
+            for m in meses_nums:
+                qtd_m = sum(1 for d in datas_por_ano if d.month == m)
+                mapa_meses[f"{m:02d} · {_meses_pt[m]} ({qtd_m})"] = m
+            opcoes_mes = list(mapa_meses.keys())
+
+            if st.session_state.get("f_mes_busca_visao") not in opcoes_mes:
+                st.session_state["f_mes_busca_visao"] = "Todos"
+
+            with col_mes:
+                mes_label_sel = st.selectbox(
+                    "Mês",
+                    options=opcoes_mes,
+                    key="f_mes_busca_visao",
+                    help="Filtre as datas disponíveis por mês.",
+                )
+            mes_sel = mapa_meses.get(mes_label_sel)
+
+            datas_filtradas = (
+                datas_por_ano
+                if mes_sel is None
+                else [d for d in datas_por_ano if d.month == mes_sel]
+            )
+            opcoes_datas = [d.strftime("%d/%m/%Y") for d in datas_filtradas]
+
+            if st.session_state.get("f_pills_datas_visao") not in opcoes_datas:
+                st.session_state["f_pills_datas_visao"] = None
+
+            st.caption(
+                f"Exibindo **{len(opcoes_datas)}** de **{len(datas_com_oca)}** "
+                "datas com registro — clique em uma data para aplicar:"
+            )
+
+            # Container limita ~3 linhas e habilita a rolagem interna quando há muitas datas
+            with st.container(height=110, border=False):
+                st.pills(
+                    "Selecionar data com registro",
+                    options=opcoes_datas,
+                    key="f_pills_datas_visao",
+                    label_visibility="collapsed",
+                    help="Role a lista para ver mais datas. Ao escolher, o filtro da ocorrência é aplicado.",
+                    on_change=_on_pill_data_visao,
+                )
         data_visao = st.session_state.get("f_data_visao_seletiva", data_visao)
         todas_datas = st.session_state.get("f_todas_datas_visao", todas_datas)
 
