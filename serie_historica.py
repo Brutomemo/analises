@@ -132,6 +132,80 @@ def _calcular_efetividade_tecnicas(
     return df_resumo, totais
 
 
+def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Calcula convergência temática global (sobre a união dos temas) e cobertura (Jaccard) por APA."""
+    col_texto_c = 'TRANSCRIÇÃO DO CAUSADOR'
+    col_texto_np = 'TRANSCRIÇÃO DO NEGOCIADOR PRINCIPAL'
+    col_id = 'ID' if 'ID' in df_quali_src.columns else None
+
+    registros = []
+    n_total = int(len(df_quali_src))
+    n_excluidas_texto = 0
+    n_sem_temas = 0
+
+    for idx, row in df_quali_src.iterrows():
+        raw_c = row.get(col_texto_c)
+        raw_np = row.get(col_texto_np)
+        txt_c = str(raw_c).strip() if pd.notna(raw_c) else ""
+        txt_np = str(raw_np).strip() if pd.notna(raw_np) else ""
+
+        if len(txt_c.split()) <= 5 or len(txt_np.split()) <= 5:
+            n_excluidas_texto += 1
+            continue
+
+        try:
+            temas_c = analise.extrair_temas_unicos(txt_c, resolucao_tipo='desconhecida')
+            temas_np = analise.extrair_temas_unicos(txt_np, resolucao_tipo='desconhecida')
+        except Exception:
+            n_sem_temas += 1
+            continue
+
+        if not temas_c and not temas_np:
+            n_sem_temas += 1
+            continue
+
+        if temas_c and temas_np:
+            conv = analise.calcular_convergencia_tematica(temas_c, temas_np)
+            n_comp = len(conv.get('temas_compartilhados', []))
+            n_exc_c = len(conv.get('temas_exclusivos_causador', []))
+            n_exc_np = len(conv.get('temas_exclusivos_negociador', []))
+            uniao = n_comp + n_exc_c + n_exc_np
+            soma_sim_comp = sum(
+                info.get('convergencia', 0.0)
+                for info in conv.get('convergencia_por_tema', {}).values()
+            )
+            conv_global = round(soma_sim_comp / uniao, 1) if uniao > 0 else 0.0
+            alinhamento_comuns = float(conv.get('convergencia_geral', 0.0))
+            cobertura_jaccard = round((n_comp / uniao) * 100, 1) if uniao > 0 else 0.0
+        else:
+            # Um dos lados não apresentou temas enquanto o outro apresentou -> convergência 0%
+            n_comp = 0
+            n_exc_c = len({t['categoria'] for t in temas_c}) if temas_c else 0
+            n_exc_np = len({t['categoria'] for t in temas_np}) if temas_np else 0
+            conv_global = 0.0
+            alinhamento_comuns = 0.0
+            cobertura_jaccard = 0.0
+
+        apa_id = str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else f"APA {idx}"
+        registros.append({
+            'APA': apa_id,
+            'Convergencia': conv_global,
+            'Alinhamento_Comuns': alinhamento_comuns,
+            'Cobertura_Jaccard': cobertura_jaccard,
+            'Compartilhados': n_comp,
+            'So_Causador': n_exc_c,
+            'So_Negociador': n_exc_np,
+        })
+
+    meta = {
+        'n_total_filtro': n_total,
+        'n_excluidas_texto': n_excluidas_texto,
+        'n_sem_temas': n_sem_temas,
+        'n_analisadas': len(registros),
+    }
+    return pd.DataFrame(registros), meta
+
+
 def _coluna_data_ocorrencia(df):
     return next(
         (c for c in ("Data da ocorrência", "Data", "DATA", "data_ocorrencia") if c in df.columns),
@@ -916,23 +990,21 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
     def calcular_intervalo_confianca_95(dados):
         """
         Calcula o Intervalo de Confiança 95% (IC 95%)
-        
-        Em linguagem leiga: "Se repetíssemos essa análise 100 vezes,
-        em 95 delas a média verdadeira estaria dentro deste intervalo"
         """
         n = len(dados)
-        media = np.mean(dados)
-        dp = np.std(dados, ddof=1)  # Desvio padrão amostral
-        
-        # Erro padrão (quanto a média varia)
+        media = float(np.mean(dados)) if n > 0 else 0.0
+        if n < 2:
+            return {
+                'media': media,
+                'limite_inferior': media,
+                'limite_superior': media,
+                'margem_erro': 0.0,
+                'erro_padrao': 0.0
+            }
+        dp = float(np.std(dados, ddof=1))
         erro_padrao = dp / np.sqrt(n)
-        
-        # t-crítico para 95% (depende do N)
-        t_critico = sp_stats.t.ppf(0.975, df=n-1)
-        
-        # Margem de erro
+        t_critico = float(sp_stats.t.ppf(0.975, df=n-1))
         margem = t_critico * erro_padrao
-        
         return {
             'media': media,
             'limite_inferior': media - margem,
@@ -944,40 +1016,37 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
     def testar_normalidade_shapiro(dados):
         """
         Teste de Normalidade (Shapiro-Wilk)
-        
-        Em linguagem leiga: "Os dados seguem uma distribuição normal 
-        (em forma de sino)?"
-        
-        p-value > 0.05 = Sim, é aproximadamente normal
-        p-value < 0.05 = Não, se desvia de uma distribuição normal
         """
-        statistica, p_value = sp_stats.shapiro(dados)
-        
+        if len(dados) < 3:
+            return {
+                'p_value': None,
+                'eh_normal': None,
+                'interpretacao': 'ℹ️ Amostra insuficiente (mín. 3 APAs para Shapiro-Wilk)'
+            }
+        _, p_value = sp_stats.shapiro(dados)
         return {
-            'p_value': p_value,
-            'eh_normal': p_value > 0.05,  # Verdadeiro se p > 0.05
+            'p_value': float(p_value),
+            'eh_normal': bool(p_value > 0.05),
             'interpretacao': (
                 '✅ Aproximadamente normal (dados bem distribuídos)' 
                 if p_value > 0.05 
-                else '⚠️ Não é normal (dados concentrados em alguns valores)'
+                else '⚠️ Não é normal (dados concentrados em alguns valores ou assimétricos)'
             )
         }
 
     def calcular_coeficiente_variacao(dados):
         """
         Coeficiente de Variação (CV)
-        
-        Em linguagem leiga: "Qual é o tamanho da variabilidade 
-        em relação à média?"
-        
-        CV < 15% = Baixa variabilidade (dados consistentes) ✅
-        CV 15-30% = Moderada variabilidade ⚠️
-        CV > 30% = Alta variabilidade (dados muito diferentes) 🔴
         """
-        media = np.mean(dados)
-        dp = np.std(dados, ddof=1)
-        
-        cv = (dp / media) * 100 if media != 0 else 0
+        if len(dados) < 2:
+            return {
+                'valor': 0.0,
+                'status': 'ℹ️ Amostra insuficiente (N < 2)',
+                'interpretacao': 'Necessário ao menos 2 APAs para medir dispersão.'
+            }
+        media = float(np.mean(dados))
+        dp = float(np.std(dados, ddof=1))
+        cv = (dp / media) * 100 if media != 0 else 0.0
         
         if cv < 15:
             status = '✅ Baixa variabilidade (dados consistentes)'
@@ -995,19 +1064,21 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
     def detectar_outliers_iqr(dados):
         """
         Detecção de Outliers usando Intervalo Interquartil (IQR)
-        
-        Em linguagem leiga: "Existem valores muito diferentes dos outros?
-        (aqueles pontinhos isolados no gráfico)"
         """
-        Q1 = np.percentile(dados, 25)
-        Q3 = np.percentile(dados, 75)
+        if len(dados) < 4:
+            return {
+                'tem_outliers': False,
+                'quantidade': 0,
+                'valores': [],
+                'limite_inferior': float(np.min(dados)) if len(dados) > 0 else 0.0,
+                'limite_superior': float(np.max(dados)) if len(dados) > 0 else 0.0,
+            }
+        Q1 = float(np.percentile(dados, 25))
+        Q3 = float(np.percentile(dados, 75))
         IQR = Q3 - Q1
-        
         limite_inferior = Q1 - 1.5 * IQR
         limite_superior = Q3 + 1.5 * IQR
-        
         outliers = [x for x in dados if x < limite_inferior or x > limite_superior]
-        
         return {
             'tem_outliers': len(outliers) > 0,
             'quantidade': len(outliers),
@@ -1083,87 +1154,73 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
             
             if col_texto_c in df_quali_filt.columns and col_texto_np in df_quali_filt.columns:
                 try:
-                    # Calcular convergência para CADA APA
-                    convergencias_apas = []
-                    
-                    for idx, row in df_quali_filt.iterrows():
-                        txt_c = str(row[col_texto_c]).strip()
-                        txt_np = str(row[col_texto_np]).strip()
-                        
-                        if len(txt_c.split()) > 5 and len(txt_np.split()) > 5:
-                            try:
-                                temas_c = analise.extrair_temas_unicos(txt_c, resolucao_tipo='desconhecida')
-                                temas_np = analise.extrair_temas_unicos(txt_np, resolucao_tipo='desconhecida')
-                                
-                                if temas_c and temas_np:
-                                    conv = analise.calcular_convergencia_tematica(temas_c, temas_np)
-                                    convergencias_apas.append({
-                                        'APA': idx,
-                                        'Convergencia': conv['convergencia_geral'],
-                                        'Compartilhados': len(conv['temas_compartilhados']),
-                                        'So_Causador': len(conv['temas_exclusivos_causador']),
-                                        'So_Negociador': len(conv['temas_exclusivos_negociador'])
-                                    })
-                            except:
-                                pass
-                    
-                    if convergencias_apas:
-                        df_conv_agg = pd.DataFrame(convergencias_apas)
-                        
-                        # ════════════════════════════════════════════
-                        # CÁLCULOS ESTATÍSTICOS
-                        # ════════════════════════════════════════════
-                        
+                    df_conv_agg, meta_conv = _calcular_metricas_convergencia_serie(df_quali_filt)
+
+                    if not df_conv_agg.empty:
                         dados_convergencia = df_conv_agg['Convergencia'].values
-                        n_amostras = len(dados_convergencia)
-                        
+                        n_amostras = int(len(dados_convergencia))
+                        n_excluidas = meta_conv['n_excluidas_texto'] + meta_conv['n_sem_temas']
+
                         # Estatísticas básicas
-                        media_conv = df_conv_agg['Convergencia'].mean()
-                        mediana_conv = df_conv_agg['Convergencia'].median()
-                        dp_conv = df_conv_agg['Convergencia'].std()
-                        min_conv = df_conv_agg['Convergencia'].min()
-                        max_conv = df_conv_agg['Convergencia'].max()
+                        media_conv = float(df_conv_agg['Convergencia'].mean())
+                        mediana_conv = float(df_conv_agg['Convergencia'].median())
+                        dp_conv = float(df_conv_agg['Convergencia'].std(ddof=1)) if n_amostras > 1 else 0.0
+                        q1_conv = float(np.percentile(dados_convergencia, 25))
+                        q3_conv = float(np.percentile(dados_convergencia, 75))
+                        min_conv = float(df_conv_agg['Convergencia'].min())
+                        max_conv = float(df_conv_agg['Convergencia'].max())
                         amplitude = max_conv - min_conv
-                        
-                        # Testes estatísticos
+
+                        media_alinhamento = float(df_conv_agg['Alinhamento_Comuns'].mean())
+                        media_jaccard = float(df_conv_agg['Cobertura_Jaccard'].mean())
+                        media_compartilhados = float(df_conv_agg['Compartilhados'].mean())
+
+                        # Testes estatísticos (com guardas para N pequeno)
                         ic_95 = calcular_intervalo_confianca_95(dados_convergencia)
                         normalidade = testar_normalidade_shapiro(dados_convergencia)
                         cv = calcular_coeficiente_variacao(dados_convergencia)
                         outliers = detectar_outliers_iqr(dados_convergencia)
                         robustez = validar_robustez_amostral(n_amostras)
-                        
-                        # Média de temas compartilhados
-                        media_compartilhados = df_conv_agg['Compartilhados'].mean()
-                        
+
                         # ── SCORECARD PRINCIPAL ────────────────────────────────
                         st.markdown("### ✔️ Resumo da Convergência Temática")
-                        
+
                         col_cv1, col_cv2, col_cv3, col_cv4 = st.columns(4)
-                        
+
                         with col_cv1:
-                            st.metric('Convergência Média', f'{media_conv:.1f}%')
-                            st.caption(f'DP: ±{dp_conv:.1f}%')
-                        
+                            st.metric(
+                                'Convergência Global (Média)',
+                                f'{media_conv:.1f}%',
+                                help="Sincronização considerando TODOS os temas (compartilhados + exclusivos). Temas exclusivos penalizam o índice.",
+                            )
+                            st.caption(f'DP: ±{dp_conv:.1f}% | Comuns: {media_alinhamento:.1f}%')
+
                         with col_cv2:
-                            st.metric('Mediana', f'{mediana_conv:.1f}%')
-                            st.caption(f'N = {n_amostras} APAs')
-                        
+                            st.metric('Mediana (Centro)', f'{mediana_conv:.1f}%')
+                            st.caption(f'Faixa 50% (Q1–Q3): {q1_conv:.1f}%–{q3_conv:.1f}%')
+
                         with col_cv3:
-                            st.metric('Temas Compartilhados (Média)', f'{media_compartilhados:.1f}')
-                            st.caption('Média por APA')
-                        
+                            st.metric(
+                                'Cobertura (Jaccard)',
+                                f'{media_jaccard:.1f}%',
+                                help="Percentual de temas em comum sobre o total de temas distintos falados por ambos.",
+                            )
+                            st.caption(f'Média: {media_compartilhados:.1f} temas/APA')
+
                         with col_cv4:
-                            st.metric('Range', f'{min_conv:.1f}% - {max_conv:.1f}%')
-                            st.caption(f'Amplitude: {amplitude:.1f}%')
-                        
+                            st.metric('Amplitude', f'{min_conv:.1f}% – {max_conv:.1f}%')
+                            st.caption(
+                                f'N = {n_amostras} analisadas'
+                                + (f' ({n_excluidas} sem áudio/temas)' if n_excluidas > 0 else '')
+                            )
+
                         # ════════════════════════════════════════════
-                        # 🔍 AUDITORIA ESTATÍSTICA (NOVO!)
+                        # 🔍 AUDITORIA ESTATÍSTICA
                         # ════════════════════════════════════════════
-                        
+
                         st.markdown("---")
                         st.markdown("### 🔍 Validação Estatística (Qualidade dos Dados)")
-                        
-                        # AVISO PRINCIPAL SOBRE ROBUSTEZ
+
                         st.markdown(f"""
                         <div style='
                             background-color: rgba(255, 174, 66, 0.1);
@@ -1178,234 +1235,114 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                         <p style='color: #ddd; margin-bottom: 10px;'>
                         <strong>Status:</strong> {robustez['descricao']}<br>
                         <strong>Confiança nos resultados:</strong> {robustez['confianca']}<br>
-                        <strong>Progresso:</strong> {robustez['percentual_recomendacao']:.0f}% do recomendado ({n_amostras}/30 APAs)
+                        <strong>Progresso:</strong> {min(100, robustez['percentual_recomendacao']):.0f}% do recomendado ({n_amostras}/30 APAs)
                         </p>
                         </div>
                         """, unsafe_allow_html=True)
-                        
-                        # TABELA DE VALIDAÇÃO
+
                         col_audit1, col_audit2 = st.columns(2)
-                        
+
                         with col_audit1:
                             st.markdown("**📐 Distribuição dos Dados**")
-                            
-                            audit_data_1 = {
+                            ic_texto = (
+                                f"[{ic_95['limite_inferior']:.1f}% – {ic_95['limite_superior']:.1f}%]"
+                                if n_amostras >= 2
+                                else "N/D (N < 2)"
+                            )
+                            cv_texto = (
+                                f"{cv['valor']:.1f}% {cv['status'].split()[0]}"
+                                if n_amostras >= 2
+                                else cv['status']
+                            )
+                            df_audit_1 = pd.DataFrame({
                                 'Métrica': [
-                                    'Intervalo de Confiança 95%',
+                                    'IC 95% da Média',
                                     'Coeficiente de Variação',
-                                    'Normalidade dos Dados'
+                                    'Normalidade (Shapiro-Wilk)'
                                 ],
-                                'Valor': [
-                                    f"[{ic_95['limite_inferior']:.1f}% - {ic_95['limite_superior']:.1f}%]",
-                                    f"{cv['valor']:.1f}% {cv['status'].split()[0]}",
-                                    normalidade['interpretacao']
-                                ]
-                            }
-                            
-                            df_audit_1 = pd.DataFrame(audit_data_1)
+                                'Valor': [ic_texto, cv_texto, normalidade['interpretacao']]
+                            })
                             st.dataframe(df_audit_1, use_container_width=True, hide_index=True)
-                        
+
                         with col_audit2:
                             st.markdown("**🔎 Detecção de Anomalias**")
-                            
                             outlier_status = (
-                                f"🟢 Nenhum outlier" 
-                                if not outliers['tem_outliers'] 
-                                else f"🟡 {outliers['quantidade']} outlier(s) detectado(s)"
+                                "ℹ️ Requer N ≥ 4 APAs"
+                                if n_amostras < 4
+                                else (
+                                    "🟢 Nenhum outlier"
+                                    if not outliers['tem_outliers']
+                                    else f"🟡 {outliers['quantidade']} outlier(s) detectado(s)"
+                                )
                             )
-                            
-                            audit_data_2 = {
+                            df_audit_2 = pd.DataFrame({
                                 'Métrica': [
                                     'Outliers (Valores Anômalos)',
-                                    'Tamanho da Amostra',
+                                    'Amostra Analisada',
                                     'Variabilidade'
                                 ],
                                 'Valor': [
                                     outlier_status,
-                                    f"{n_amostras} APAs",
+                                    f"{n_amostras} de {meta_conv['n_total_filtro']} APAs",
                                     cv['status']
                                 ]
-                            }
-                            
-                            df_audit_2 = pd.DataFrame(audit_data_2)
+                            })
                             st.dataframe(df_audit_2, use_container_width=True, hide_index=True)
-                        
+
                         # ════════════════════════════════════════════
                         # 📚 EXPLICAÇÕES EM LINGUAGEM LEIGA
                         # ════════════════════════════════════════════
-                        
-                        # Preparar interpretação do p-value
-                        p_value_interpretation = (
-                            f"✅ p = {normalidade['p_value']:.4f} - Dados aproximadamente normais"
-                            if normalidade['eh_normal']
-                            else f"⚠️ p = {normalidade['p_value']:.4f} - Dados não são normais"
+
+                        if normalidade['p_value'] is None:
+                            p_value_interpretation = "ℹ️ Amostra menor que 3 APAs — teste não aplicável."
+                        elif normalidade['eh_normal']:
+                            p_value_interpretation = f"✅ p = {normalidade['p_value']:.4f} — Dados aproximadamente normais"
+                        else:
+                            p_value_interpretation = f"⚠️ p = {normalidade['p_value']:.4f} — Dados não seguem distribuição normal (prefira a Mediana e Q1–Q3)"
+
+                        texto_meta_amostra = (
+                            f"Colete mais **{robustez['deficit']:.0f} APAs** para atingir N = 30."
+                            if robustez['deficit'] > 0
+                            else f"✅ Meta amostral atingida (N = {n_amostras} ≥ 30 APAs)."
                         )
-                        
-                        with st.expander("📚 O que significam esses números? (Clique para expandir)", expanded=False):
-                            
+
+                        with st.expander("📚 O que significam esses números? (Guia rápido para leigos)", expanded=False):
                             st.markdown(f"""
-                            ### ✔️ Explicação em Linguagem Simples
-                            
-                            ---
-                            
-                            **1️⃣ Intervalo de Confiança 95% (IC 95%)**
-                            
-                            <div style='background-color: rgba(100, 150, 255, 0.1); padding: 10px; border-radius: 5px; margin: 10px 0;'>
-                            
-                            **O que é:** Um "intervalo de segurança" onde a verdadeira média provavelmente está.
-                            
-                            **Analogia:** Imagine que você está tentando acertar o alvo de uma negociação. 
-                            A média ({media_conv:.1f}%) é seu melhor palpite, mas o IC 95% é a "zona de segurança" onde você 
-                            espera que o alvo realmente esteja em 95 de cada 100 tentativas.
-                            
-                            **Seu IC 95%:** [{ic_95['limite_inferior']:.1f}% - {ic_95['limite_superior']:.1f}%]
-                            
-                            **Interpretação:**
-                            - Intervalo é MUITO AMPLO 🔴
-                            - Significa: "Não temos certeza onde a verdadeira média está"
-                            - Ação: Colete mais dados para diminuir esse intervalo
-                            
-                            **Analogia numérica:**
-                            - Se N = 5 (seu caso): IC = [{ic_95['limite_inferior']:.1f}% - {ic_95['limite_superior']:.1f}%] (intervalo ENORME de ±{ic_95['margem_erro']:.1f}%)
-                            - Se N = 100: IC seria [38% - 47.6%] (intervalo pequeno de ±5%)
-                            → Mais dados = mais certeza
-                            
-                            </div>
-                            
-                            ---
-                            
-                            **2️⃣ Coeficiente de Variação (CV)**
-                            
-                            <div style='background-color: rgba(255, 150, 100, 0.1); padding: 10px; border-radius: 5px; margin: 10px 0;'>
-                            
-                            **O que é:** Uma medida de "quanto os dados variam em relação à média".
-                            
-                            **Analogia:** Imagine dois negociadores:
-                            - Negociador A: Sempre consegue 40-45% de convergência (consistente)
-                            - Negociador B: Às vezes 20%, às vezes 60% (imprevisível)
-                            
-                            O CV mostra qual é mais consistente.
-                            
-                            **Seu CV:** {cv['valor']:.1f}% → {cv['status']}
-                            
-                            **Interpretação:**
-                            - CV < 15%: Dados muito consistentes ✅ (negociador confiável)
-                            - CV 15-30%: Dados moderadamente variáveis ⚠️
-                            - CV > 30%: Dados muito diferentes entre si 🔴 (imprevisível)
-                            
-                            **O que isso significa:**
-                            Para cada 100% de convergência média, há ±{cv['valor']:.1f}% de "oscilação"
-                            → Cada negociação é diferente da outra
-                            
-                            </div>
-                            
-                            ---
-                            
-                            **3️⃣ Teste de Normalidade (Shapiro-Wilk)**
-                            
-                            <div style='background-color: rgba(150, 255, 150, 0.1); padding: 10px; border-radius: 5px; margin: 10px 0;'>
-                            
-                            **O que é:** Um teste que verifica se os dados estão "bem distribuídos" 
-                            (em forma de sino/normal).
-                            
-                            **Analogia:** Imagine a altura das pessoas em uma população:
-                            - Normal: Poucas pessoas muito altas, poucas muito baixas, maioria no meio (sino)
-                            - Não-normal: Todas com mesma altura (não há variação)
-                            
-                            **Seu resultado:** {p_value_interpretation}
-                            
-                            **Interpretação:**
-                            - p-value > 0.05: Dados são aproximadamente normais ✅
-                            - p-value < 0.05: Dados NÃO são normais ⚠️
-                            
-                            **Por que isso importa?**
-                            Alguns testes estatísticos funcionam melhor com dados normais.
-                            Se seus dados NÃO são normais, use testes "não-paramétricos" (mais seguros).
-                            
-                            </div>
-                            
-                            ---
-                            
-                            **4️⃣ Outliers (Valores Anômalos)**
-                            
-                            <div style='background-color: rgba(255, 100, 100, 0.1); padding: 10px; border-radius: 5px; margin: 10px 0;'>
-                            
-                            **O que é:** Valores que estão MUITO diferentes dos outros 
-                            (aqueles pontinhos isolados no gráfico).
-                            
-                            **Analogia:** Imagine notas de uma turma:
-                            - Normal: Maioria com notas entre 5-8
-                            - Outlier: Um aluno com nota 2 (muito diferente)
-                            
-                            **Seu caso:** {'🟢 Nenhum outlier detectado' if not outliers['tem_outliers'] else f'🟡 {outliers["quantidade"]} outlier(s)'}
-                            
-                            **Ação recomendada:**
-                            Se houver outliers, investigue:
-                            - É um erro de coleta de dados?
-                            - É uma negociação realmente diferente das outras?
-                            - Deve ser mantida ou removida da análise?
-                            
-                            </div>
-                            
-                            ---
-                            
-                            **5️⃣ Tamanho da Amostra (N)**
-                            
-                            <div style='background-color: rgba(200, 100, 255, 0.1); padding: 10px; border-radius: 5px; margin: 10px 0;'>
-                            
-                            **O que é:** Quantas negociações você está analisando.
-                            
-                            **Recomendação:** N ≥ 30 para análises ROBUSTAS (confiáveis).
-                            
-                            **Seu N:** {n_amostras} → {robustez['nivel']}
-                            
-                            **Interpretação:**
-                            - N < 10: 🔴 Exploratória (apenas para ideias iniciais)
-                            - N 10-30: 🟡 Aceitável (colete mais para segurança)
-                            - N > 30: ✅ Robusta (confiável para decisões)
-                            
-                            **Como melhorar?** Colete {robustez['deficit']:.0f} mais APAs para atingir N = 30
-                            
-                            </div>
-                            
-                            """, 
-                            unsafe_allow_html=True
-                        )
-                        
+**1️⃣ Convergência Global vs. Cobertura (Jaccard)**
+- **Convergência Global ({media_conv:.1f}%):** mede o quanto negociador e causador falam dos **mesmos assuntos com a mesma intensidade**, já descontando os assuntos que um falou e o outro ignorou.
+- **Cobertura / Jaccard ({media_jaccard:.1f}%):** mostra a porcentagem de assuntos em comum sobre todos os assuntos levantados na ocorrência.
+
+**2️⃣ Média ({media_conv:.1f}%) vs. Mediana ({mediana_conv:.1f}%) e Faixa Típica (Q1–Q3)**
+- A **Média** é a soma dividida pelo total (sensível a valores muito altos ou muito baixos).
+- A **Mediana** é o valor do meio: metade das APAs ficou abaixo dela e metade acima.
+- A **Faixa Q1–Q3 ({q1_conv:.1f}% – {q3_conv:.1f}%)** mostra onde estão os **50% centrais** (a faixa mais comum das ocorrências).
+
+**3️⃣ Intervalo de Confiança 95% da Média: [{ic_95['limite_inferior']:.1f}% – {ic_95['limite_superior']:.1f}%]**
+- É a margem de segurança de onde está a **média verdadeira** (não onde caem as APAs individuais). Com **N = {n_amostras}** (seu caso atual), a margem é de **±{ic_95['margem_erro']:.1f}%**; quanto mais APAs coletadas, menor essa margem.
+
+**4️⃣ Coeficiente de Variação (CV = {cv['valor']:.1f}%)**
+- Mede se as ocorrências são parecidas entre si ou muito diferentes (`< 15%` consistente | `15%–30%` moderada | `> 30%` alta variação).
+
+**5️⃣ Normalidade e Outliers**
+- **Shapiro-Wilk:** {p_value_interpretation}
+- **Outliers:** {'Nenhum valor fora da curva' if not outliers['tem_outliers'] else f"{outliers['quantidade']} ocorrência(s) muito diferente(s) da maioria"}
+
+**6️⃣ Tamanho da Amostra (N = {n_amostras} → {robustez['nivel']})**
+- {texto_meta_amostra}
+                            """)
+
                         # ── DISTRIBUIÇÃO ─────────────────────────────
                         st.markdown("---")
                         st.markdown("### ✔️ Distribuição da Convergência")
-                        
-                        st.markdown("""
-                        **O que são esses gráficos?**
-                        
-                        Imagine 6 negociações diferentes. Em cada uma, calculamos quanto o negociador e o causador falam dos **mesmos temas** (convergência).
-                        
-                        - **Negociação 1:** 45% de sintonia temática
-                        - **Negociação 2:** 52% de sintonia temática
-                        - **Negociação 3:** 38% de sintonia temática
-                        - ... e assim por diante
-                        
-                        Esses dois gráficos mostram como essas porcentagens se distribuem:
-                        
-                        **Gráfico da Esquerda (Histograma):** "Em quantas negociações tivemos cada nível de sintonia?"
-                        - Se há uma barra alta em 45%, significa que muitas negociações tiveram ~45% de convergência
-                        - Se a distribuição é espalhada, significa que a sintonia varia muito de ocorrência para ocorrência
-                        
-                        **Gráfico da Direita (Box Plot):** "Qual é a faixa típica de sintonia?"
-                        - **A linha do meio (mediana):** 50% das negociações tiveram sintonia até esse valor
-                        - **A caixa:** Mostra onde estão a maioria dos valores (do 25º ao 75º percentil)
-                        - **Os pontinhos:** Ocorrências com sintonia muito diferente das outras (outliers)
-                        """)
-                        
+
                         col_cv_hist1, col_cv_hist2 = st.columns(2)
-                        
+
                         with col_cv_hist1:
                             fig_conv_hist = px.histogram(
                                 df_conv_agg,
                                 x='Convergencia',
                                 nbins=8,
-                                title='Distribuição da Convergência Temática'
+                                title='Distribuição da Convergência Global'
                             )
                             fig_conv_hist.update_traces(marker_color='#FF8C00')
                             fig_conv_hist.update_layout(
@@ -1413,16 +1350,16 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                                 plot_bgcolor='rgba(0,0,0,0)',
                                 font_color='#FFF',
                                 height=300,
-                                xaxis_title='Convergência (%)',
+                                xaxis_title='Convergência Global (%)',
                                 yaxis_title='Número de Negociações'
                             )
                             st.plotly_chart(fig_conv_hist, use_container_width=True)
-                        
+
                         with col_cv_hist2:
                             fig_box_conv = px.box(
                                 df_conv_agg,
                                 y='Convergencia',
-                                title='Faixa Típica de Convergência'
+                                title='Faixa Típica de Convergência (Box Plot)'
                             )
                             fig_box_conv.update_traces(marker_color='#FF8C00')
                             fig_box_conv.update_layout(
@@ -1430,165 +1367,161 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                                 plot_bgcolor='rgba(0,0,0,0)',
                                 font_color='#FFF',
                                 height=300,
-                                yaxis_title='Convergência (%)'
+                                yaxis_title='Convergência Global (%)'
                             )
                             st.plotly_chart(fig_box_conv, use_container_width=True)
-                        
-                        # ── NOVO: GRÁFICO DE DISPERSÃO ─────────────────
+
+                        # ── GRÁFICO DE DISPERSÃO INDIVIDUAL ─────────────────
                         st.markdown("---")
                         st.markdown("### 📍 Dispersão Individual (Cada APA)")
-                        
-                        st.markdown("""
-                        **O que é esse gráfico?**
-                        
-                        Mostra **cada negociação individualmente** (cada ponto é uma APA).
-                        
-                        - **Eixo X (horizontal):** Número da APA (1ª, 2ª, 3ª... negociação)
-                        - **Eixo Y (vertical):** Convergência dessa APA
-                        - **Linha vermelha:** Média (42.8%)
-                        - **Faixa cinzenta:** Intervalo de Confiança (esperado estar aqui em 95% dos casos)
-                        
-                        **Como ler:**
-                        - Ponto ACIMA da faixa cinzenta = Convergência ACIMA da média (bom!)
-                        - Ponto DENTRO da faixa = Convergência normal
-                        - Ponto ABAIXO da faixa = Convergência ABAIXO da média (investigar)
-                        
-                        **Padrões a observar:**
-                        - Todos os pontos espalhados? → Variabilidade alta (como é seu caso)
-                        - Pontos juntos em uma linha? → Variabilidade baixa (consistência)
-                        - Pontos isolados? → Outliers (anomalias)
-                        """)
-                        
-                        # Preparar dados para scatter plot
+
                         df_scatter = df_conv_agg.copy()
-                        df_scatter['APA_Num'] = range(1, len(df_scatter) + 1)
-                        
+                        df_scatter['Ordem'] = range(1, len(df_scatter) + 1)
+                        # Garante tamanho visível mínimo mesmo quando Compartilhados == 0
+                        df_scatter['Tamanho_Bolha'] = df_scatter['Compartilhados'].clip(lower=1)
+
                         fig_scatter = px.scatter(
                             df_scatter,
-                            x='APA_Num',
+                            x='Ordem',
                             y='Convergencia',
-                            title='Convergência por Negociação (Scatter Plot)',
-                            labels={'APA_Num': 'Número da APA', 'Convergencia': 'Convergência (%)'},
-                            size='Compartilhados',  # Tamanho do ponto = número de temas compartilhados
-                            hover_data={'APA': True, 'Convergencia': ':.1f', 'Compartilhados': True}
+                            title='Convergência Global por Negociação',
+                            labels={'Ordem': 'Sequência das APAs analisadas', 'Convergencia': 'Convergência Global (%)'},
+                            size='Tamanho_Bolha',
+                            size_max=24,
+                            hover_data={
+                                'APA': True,
+                                'Convergencia': ':.1f',
+                                'Cobertura_Jaccard': ':.1f',
+                                'Compartilhados': True,
+                                'Tamanho_Bolha': False,
+                                'Ordem': False,
+                            }
                         )
-                        
-                        # Adicionar linha de média
-                        fig_scatter.add_hline(
-                            y=media_conv,
-                            line_dash="dash",
-                            line_color="#FF0000",
-                            annotation_text=f"Média: {media_conv:.1f}%",
-                            annotation_position="right"
-                        )
-                        
-                        # Adicionar faixa de IC 95%
+
                         fig_scatter.add_hrect(
-                            y0=ic_95['limite_inferior'],
-                            y1=ic_95['limite_superior'],
+                            y0=q1_conv,
+                            y1=q3_conv,
                             fillcolor="gray",
                             opacity=0.2,
                             layer="below",
-                            annotation_text="IC 95%",
-                            annotation_position="left"
+                            annotation_text="Faixa Típica (50% centrais: Q1–Q3)",
+                            annotation_position="top left"
                         )
-                        
-                        fig_scatter.update_traces(marker_color='#FF8C00', marker_size=10)
+
+                        fig_scatter.add_hline(
+                            y=media_conv,
+                            line_dash="dash",
+                            line_color="#FF4B4B",
+                            annotation_text=f"Média: {media_conv:.1f}%",
+                            annotation_position="right"
+                        )
+
+                        fig_scatter.add_hline(
+                            y=mediana_conv,
+                            line_dash="dot",
+                            line_color="#10b981",
+                            annotation_text=f"Mediana: {mediana_conv:.1f}%",
+                            annotation_position="bottom right"
+                        )
+
+                        fig_scatter.update_traces(marker_color='#FF8C00')
                         fig_scatter.update_layout(
                             paper_bgcolor='rgba(0,0,0,0)',
                             plot_bgcolor='rgba(0,0,0,0)',
                             font_color='#FFF',
-                            height=400,
-                            xaxis_title='Número da APA',
-                            yaxis_title='Convergência (%)',
+                            height=420,
+                            xaxis_title='Ocorrências analisadas (passe o mouse para ver o ID)',
+                            yaxis_title='Convergência Global (%)',
                             hovermode='closest'
                         )
-                        
+
                         st.plotly_chart(fig_scatter, use_container_width=True)
-                        
-                        st.markdown("""
-                        **Dica de Interpretação:**
-                        
-                        - **Pontos maiores:** Mais temas compartilhados entre negociador e causador
-                        - **Pontos menores:** Menos temas compartilhados
-                        - **Padrão nos pontos maiores?** Se os maiores têm maior convergência, há correlação positiva
-                        """)
-                        
-                        st.markdown("""
-                        **Como interpretar os números na prática:**
-                        
-                        - **Convergência 40-60%:** Normal — há sempre alguma diferença de perspectiva entre negociador e causador
-                        - **Convergência > 60%:** Excelente — o negociador está na "mesma frequência" que o causador
-                        - **Convergência < 40%:** Alerta — há risco de desencontro de comunicação
-                        
-                        **Dica:** Se a maioria das suas negociações tem convergência > 50%, sua equipe está fazendo escuta ativa de forma consistente! 🎯
-                        """)
-                        
+
+                        with st.expander("📘 Como ler os gráficos e entender os resultados (guia para leigos)", expanded=False):
+                            st.markdown(f"""
+**1. O que este painel mede?**  
+Ele compara a transcrição do **causador** com a do **negociador principal** e mostra se os dois falaram dos **mesmos temas** na mesma intensidade.
+- **Convergência Global alta (> 60%):** excelente sintonia — negociador e causador estão na "mesma página".
+- **Convergência Moderada (40% a 60%):** normal — há troca de assuntos em comum, mas também tópicos exclusivos de cada lado.
+- **Convergência Baixa (< 40%):** atenção — risco de desencontro de comunicação (cada lado falando de assuntos diferentes).
+
+**2. Como ler o Gráfico de Dispersão (cada bolinha = 1 APA):**
+- **Altura da bolinha (eixo vertical):** quanto mais alta, maior foi a convergência naquela ocorrência.
+- **Tamanho da bolinha:** bolinhas **maiores** indicam mais temas compartilhados em comum; bolinhas **pequenas** indicam poucos temas em comum.
+- **Faixa cinza (Q1–Q3 = {q1_conv:.1f}% a {q3_conv:.1f}%):** mostra onde está a maioria típica (os 50% centrais) das negociações.
+  - Bolinha **acima da faixa cinza** = sintonia acima do padrão habitual.
+  - Bolinha **dentro da faixa cinza** = comportamento típico.
+  - Bolinha **abaixo da faixa cinza** = sintonia abaixo do habitual (vale revisar a transcrição).
+- **Linha vermelha tracejada ({media_conv:.1f}%):** Média geral.
+- **Linha verde pontilhada ({mediana_conv:.1f}%):** Mediana (metade das ocorrências fica acima e metade abaixo).
+
+**3. Como ler o Histograma e o Box Plot (gráficos de distribuição):**
+- **Histograma (esquerda):** mostra quantas negociações caíram em cada faixa de porcentagem (barras mais altas = valores mais frequentes).
+- **Box Plot (direita):** a caixa laranja resume os 50% centrais dos dados; a linha dentro da caixa é a mediana; pontos isolados fora das hastes são casos atípicos (*outliers*).
+                            """)
+
                         # ── ANÁLISE POR NEGOCIADOR (SE FILTRADO) ──────
                         if filtro_neg_g != "Todos":
                             st.markdown("---")
                             st.markdown("#### ✔️ Análise Específica do Negociador")
-                            
-                            conv_neg = df_conv_agg['Convergencia'].mean()
-                            
+
+                            conv_neg = media_conv
                             if conv_neg >= 60:
                                 status = "✅ Excelente — Alta sintonia temática com causadores"
-                                cor = "🟢"
                             elif conv_neg >= 40:
                                 status = "⚠️ Moderado — Alguns temas divergentes"
-                                cor = "🟡"
                             else:
                                 status = "❌ Fraco — Muita divergência temática. Recomendado reforço em escuta ativa"
-                                cor = "🔴"
-                            
+
                             st.markdown(f"""
                             **Negociador:** {filtro_neg_g}
-                            
-                            **Convergência média:** {conv_neg:.1f}%
-                            
+
+                            **Convergência Global média:** {conv_neg:.1f}% (Mediana: {mediana_conv:.1f}%)
+
                             **Status:** {status}
-                            
+
                             **Recomendação:**
                             - Se convergência < 40%: Investir em treinamento de escuta ativa
                             - Se convergência 40-60%: Consolidar técnicas de rapport
                             - Se convergência > 60%: Excelente! Usar como referência para equipe
                             """)
-                        
+
                         # ── LEITURA OPERACIONAL ──────────────────────
                         st.markdown("---")
                         st.markdown("### ✔️ Leitura Operacional")
-                        
+
                         st.markdown(f"""
                         **O que os dados mostram:**
-                        
-                        - **Convergência média de {media_conv:.1f}%:** Em média, há {media_conv:.0f}% de sincronização temática
-                        - **Variação (DP ±{dp_conv:.1f}%):** Há oscilação significativa entre ocorrências
-                        - **Temas compartilhados (média {media_compartilhados:.1f}):** Cada negociador-causador compartilha ~{media_compartilhados:.0f} temas em comum
-                        
+
+                        - **Convergência Global média de {media_conv:.1f}% (Mediana {mediana_conv:.1f}%):** considera temas compartilhados e penaliza assuntos exclusivos não respondidos
+                        - **Variação (DP ±{dp_conv:.1f}%):** dispersão entre ocorrências analisadas
+                        - **Cobertura temática (Jaccard {media_jaccard:.1f}%):** média de **{media_compartilhados:.1f}** temas compartilhados por ocorrência
+
                         **Interpretação:**
-                        - Convergência alta (> 60%) = Negociador e causador falam dos mesmos assuntos
-                        - Convergência baixa (< 40%) = Universos temáticos diferentes = risco de desencontro
-                        
+                        - Convergência > 60% = Negociador e causador falam dos mesmos assuntos
+                        - Convergência 40%–60% = Sintonia moderada
+                        - Convergência < 40% = Universos temáticos diferentes = risco de desencontro
+
                         **Ação Recomendada:**
                         Se convergência < 40%, implementar treinamento focado em:
                         1. **Escuta Ativa** — Entender os temas do causador antes de impor a agenda
                         2. **Validação Emocional** — Reconhecer as preocupações mesmo que diferentes
                         3. **Ponte Temática** — Conectar temas do causador aos temas da resolução
-                        
+
                         ---
-                        
+
                         **🔍 Qualidade Estatística desta Análise:**
-                        
+
                         Nível de Robustez: **{robustez['nivel']}**
-                        
+
                         {robustez['descricao']}
-                        
-                        **Recomendação final:** Colete {robustez['deficit']:.0f} mais APAs para atingir N = 30 e ter análise ROBUSTA.
+
+                        **Recomendação final:** {texto_meta_amostra}
                         """)
-                    
+
                     else:
                         st.info('⚠️ Sem dados suficientes para calcular convergência temática nos filtros atuais.')
-                
+
                 except Exception as e:
                     st.warning(f'⚠️ Erro ao processar convergência: {str(e)[:80]}')
             else:
@@ -2673,8 +2606,7 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                 # COLETA 4: CONVERGÊNCIA TEMÁTICA
                 # Por que: mede quanto negociador e causador falam dos
                 #          mesmos temas (sincronização de comunicação)
-                # Como:    usa funções do módulo analise para extrair
-                #          temas e calcular convergência por APA
+                # Como:    reutiliza _calcular_metricas_convergencia_serie
                 # ═══════════════════════════════════════════════════════
                 convergencia_dados = {}
 
@@ -2683,29 +2615,22 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                     col_texto_np = 'TRANSCRIÇÃO DO NEGOCIADOR PRINCIPAL'
 
                     if col_texto_c in df_quali_filt.columns and col_texto_np in df_quali_filt.columns:
-                        convs = []
-                        for _, row in df_quali_filt.iterrows():
-                            txt_c = str(row[col_texto_c]).strip()
-                            txt_np = str(row[col_texto_np]).strip()
-                            if len(txt_c.split()) > 5 and len(txt_np.split()) > 5:
-                                try:
-                                    temas_c = analise.extrair_temas_unicos(txt_c, resolucao_tipo='desconhecida')
-                                    temas_np = analise.extrair_temas_unicos(txt_np, resolucao_tipo='desconhecida')
-                                    if temas_c and temas_np:
-                                        conv = analise.calcular_convergencia_tematica(temas_c, temas_np)
-                                        convs.append(conv['convergencia_geral'])
-                                except Exception:
-                                    pass
+                        df_conv_ia, meta_conv_ia = _calcular_metricas_convergencia_serie(df_quali_filt)
 
-                        if convs:
+                        if not df_conv_ia.empty:
+                            convs = df_conv_ia['Convergencia'].values
+                            dp_ia = float(df_conv_ia['Convergencia'].std(ddof=1)) if len(convs) > 1 else 0.0
                             convergencia_dados = {
                                 "media": round(float(np.mean(convs)), 1),
                                 "mediana": round(float(np.median(convs)), 1),
-                                "desvio_padrao": round(float(np.std(convs)), 1),
-                                "minimo": round(float(min(convs)), 1),
-                                "maximo": round(float(max(convs)), 1),
-                                "amplitude": round(float(max(convs) - min(convs)), 1),
-                                "n_apas_analisadas": len(convs),
+                                "desvio_padrao": round(dp_ia, 1),
+                                "cobertura_jaccard_media": round(float(df_conv_ia['Cobertura_Jaccard'].mean()), 1),
+                                "alinhamento_comuns_media": round(float(df_conv_ia['Alinhamento_Comuns'].mean()), 1),
+                                "minimo": round(float(np.min(convs)), 1),
+                                "maximo": round(float(np.max(convs)), 1),
+                                "amplitude": round(float(np.max(convs) - np.min(convs)), 1),
+                                "n_apas_analisadas": int(len(convs)),
+                                "n_apas_total_filtro": meta_conv_ia['n_total_filtro'],
                             }
                 except Exception:
                     pass
