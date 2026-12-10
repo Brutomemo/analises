@@ -58,13 +58,22 @@ def somar_tempos_segundos(serie):
     return f"{h:02d}h {m:02d}m"
 
 
+def _resolver_coluna_cluster(df: pd.DataFrame) -> str | None:
+    """Localiza a coluna de vínculo da ocorrência (cluster) para bootstrap e GEE."""
+    return next(
+        (c for c in ("Vinculo_APA", "APA", "ID", "id_apa") if c in df.columns),
+        None,
+    )
+
+
 def _calcular_efetividade_tecnicas(
     df_tec_src: pd.DataFrame,
     col_tecnica: str,
     col_reacao: str,
     peso_prior: int = 5,
+    n_boot: int = 400,
 ) -> tuple[pd.DataFrame, dict]:
-    """Calcula métricas de efetividade por técnica canônica com suavização Empirical Bayes."""
+    """Calcula efetividade por técnica com IC 95% via Cluster Bootstrap (por ocorrência)."""
     df_ef = df_tec_src.copy()
     df_ef["_reacao_num"] = df_ef[col_reacao].apply(utils.normalizar_reacao_atitude)
     df_ef["_tecnica_norm"] = utils.series_tecnica_normalizada(df_ef[col_tecnica])
@@ -74,8 +83,14 @@ def _calcular_efetividade_tecnicas(
         return pd.DataFrame(), {
             "total_usos": 0, "total_positivas": 0, "total_neutras": 0,
             "total_negativas": 0, "total_inaudivel": 0, "observados_total": 0,
-            "score_geral": 0.0,
+            "score_geral": 0.0, "n_clusters": 0, "chi2_inaudivel_p": None,
         }
+
+    col_cluster = _resolver_coluna_cluster(df_ef)
+    if col_cluster:
+        df_ef["_cluster_id"] = df_ef[col_cluster].apply(limpar_valor)
+    else:
+        df_ef["_cluster_id"] = df_ef.index.astype(str)
 
     total_pos_g = int((df_ef["_reacao_num"] == 1).sum())
     total_neu_g = int((df_ef["_reacao_num"] == 0).sum())
@@ -83,6 +98,68 @@ def _calcular_efetividade_tecnicas(
     total_inaud_g = int(df_ef["_reacao_num"].isna().sum())
     obs_total_g = total_pos_g + total_neu_g + total_neg_g
     score_geral = round(((total_pos_g - total_neg_g) / max(1, obs_total_g)) * 100, 1)
+
+    # Auditoria de viés de ausência (Inaudível vs. Observado entre técnicas com >= 5 usos)
+    chi2_inaud_p = None
+    try:
+        df_inaud_tab = pd.crosstab(df_ef["_tecnica_norm"], df_ef["_reacao_num"].isna())
+        if df_inaud_tab.shape[1] == 2 and (df_inaud_tab.sum(axis=1) >= 5).sum() >= 2:
+            df_sub = df_inaud_tab[df_inaud_tab.sum(axis=1) >= 5]
+            if df_sub.sum().min() > 0:
+                _, p_val_inaud, _, _ = sp_stats.chi2_contingency(df_sub)
+                chi2_inaud_p = float(p_val_inaud)
+    except Exception:
+        chi2_inaud_p = None
+
+    # Cluster Bootstrap vetorizado sobre matriz (n_clusters x n_tecnicas)
+    df_obs = df_ef[df_ef["_reacao_num"].notna()].copy()
+    clusters_unicos = df_obs["_cluster_id"].unique().tolist()
+    n_clusters = len(clusters_unicos)
+    tecnicas_lista = sorted(df_ef["_tecnica_norm"].unique().tolist())
+
+    ic_map: dict[str, tuple[float | None, float | None]] = {}
+    if n_clusters >= 3 and not df_obs.empty:
+        c_idx = {c: i for i, c in enumerate(clusters_unicos)}
+        t_idx = {t: j for j, t in enumerate(tecnicas_lista)}
+        m_obs = np.zeros((n_clusters, len(tecnicas_lista)), dtype=np.float64)
+        m_pos = np.zeros((n_clusters, len(tecnicas_lista)), dtype=np.float64)
+        m_neg = np.zeros((n_clusters, len(tecnicas_lista)), dtype=np.float64)
+
+        df_obs["_ci"] = df_obs["_cluster_id"].map(c_idx)
+        df_obs["_ti"] = df_obs["_tecnica_norm"].map(t_idx)
+        df_obs["_is_pos"] = (df_obs["_reacao_num"] == 1).astype(np.float64)
+        df_obs["_is_neg"] = (df_obs["_reacao_num"] == -1).astype(np.float64)
+
+        grp_mat = df_obs.groupby(["_ci", "_ti"], as_index=False).agg(
+            obs=("_reacao_num", "size"),
+            pos=("_is_pos", "sum"),
+            neg=("_is_neg", "sum"),
+        )
+        ci_arr = grp_mat["_ci"].to_numpy(dtype=int)
+        ti_arr = grp_mat["_ti"].to_numpy(dtype=int)
+        m_obs[ci_arr, ti_arr] = grp_mat["obs"].to_numpy(dtype=np.float64)
+        m_pos[ci_arr, ti_arr] = grp_mat["pos"].to_numpy(dtype=np.float64)
+        m_neg[ci_arr, ti_arr] = grp_mat["neg"].to_numpy(dtype=np.float64)
+
+        rng = np.random.default_rng(42)
+        boot_idx = rng.integers(0, n_clusters, size=(n_boot, n_clusters))
+        b_obs = m_obs[boot_idx].sum(axis=1)
+        b_pos = m_pos[boot_idx].sum(axis=1)
+        b_neg = m_neg[boot_idx].sum(axis=1)
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+            b_scores = np.where(b_obs > 0, ((b_pos - b_neg) / b_obs) * 100.0, np.nan)
+
+        for j, tec in enumerate(tecnicas_lista):
+            col_b = b_scores[:, j]
+            col_b = col_b[~np.isnan(col_b)]
+            if len(col_b) >= 20:
+                ic_map[tec] = (
+                    round(float(np.percentile(col_b, 2.5)), 1),
+                    round(float(np.percentile(col_b, 97.5)), 1),
+                )
+            else:
+                ic_map[tec] = (None, None)
 
     resumo = []
     for tecnica, grupo in df_ef.groupby("_tecnica_norm"):
@@ -92,33 +169,54 @@ def _calcular_efetividade_tecnicas(
         negativo = int((grupo["_reacao_num"] == -1).sum())
         inaud = int(grupo["_reacao_num"].isna().sum())
         observados = positivo + neutro + negativo
+        n_apas = int(grupo.loc[grupo["_reacao_num"].notna(), "_cluster_id"].nunique())
 
         if observados > 0:
             score = round(((positivo - negativo) / observados) * 100, 1)
+            taxa_pos = round((positivo / observados) * 100, 1)
+            taxa_neg = round((negativo / observados) * 100, 1)
             score_ajustado = round(
                 ((observados * score) + (peso_prior * score_geral)) / (observados + peso_prior),
                 1,
             )
         else:
             score = None
+            taxa_pos = None
+            taxa_neg = None
             score_ajustado = None
+
+        ic_inf, ic_sup = ic_map.get(tecnica, (None, None))
+        consolidada = bool(observados >= 10 and n_apas >= 3)
+        rank_ord = ic_inf if (consolidada and ic_inf is not None) else (score_ajustado if score_ajustado is not None else -999.0)
 
         resumo.append({
             "Técnica": tecnica,
             "Total": total,
+            "APAs": n_apas,
             "Observados": observados,
             "Positivas": positivo,
             "Neutras": neutro,
             "Negativas": negativo,
             "Inaudível": inaud,
+            "Taxa Pos (%)": taxa_pos,
+            "Taxa Neg (%)": taxa_neg,
             "Score": score,
             "Score Ajustado": score_ajustado,
+            "IC_Inf": ic_inf,
+            "IC_Sup": ic_sup,
+            "IC 95%": f"[{ic_inf:+.1f}% a {ic_sup:+.1f}%]" if (ic_inf is not None and ic_sup is not None) else "N/D",
+            "Consolidada": consolidada,
+            "_rank_ord": rank_ord,
         })
 
-    df_resumo = pd.DataFrame(resumo).sort_values(
-        by=["Score Ajustado", "Observados"],
-        ascending=[False, False],
-        na_position="last",
+    df_resumo = (
+        pd.DataFrame(resumo)
+        .sort_values(
+            by=["Consolidada", "_rank_ord", "Observados"],
+            ascending=[False, False, False],
+            na_position="last",
+        )
+        .drop(columns=["_rank_ord"])
     )
     totais = {
         "total_usos": int(df_resumo["Total"].sum()),
@@ -128,8 +226,155 @@ def _calcular_efetividade_tecnicas(
         "total_inaudivel": total_inaud_g,
         "observados_total": obs_total_g,
         "score_geral": score_geral,
+        "n_clusters": n_clusters,
+        "chi2_inaudivel_p": chi2_inaud_p,
     }
     return df_resumo, totais
+
+
+def _ajustar_modelo_gee_tecnicas(
+    df_tec_src: pd.DataFrame,
+    col_tecnica: str,
+    col_reacao: str,
+) -> tuple[pd.DataFrame | None, dict]:
+    """Ajusta GEE Logístico (clusterizado por Vinculo_APA) controlando por Tipologia e Negociador."""
+    info: dict = {"status": "ok", "n_obs": 0, "n_clusters": 0, "referencia": None}
+    try:
+        import statsmodels.api as sm
+        import patsy
+    except ImportError:
+        info["status"] = "dependencia_ausente"
+        return None, info
+
+    df_m = df_tec_src.copy()
+    df_m["_y"] = (df_m[col_reacao].apply(utils.normalizar_reacao_atitude) == 1).astype(int)
+    df_m["_reacao_valid"] = df_m[col_reacao].apply(utils.normalizar_reacao_atitude)
+    df_m["_tec"] = utils.series_tecnica_normalizada(df_m[col_tecnica])
+    df_m = df_m.dropna(subset=["_reacao_valid", "_tec"]).copy()
+
+    col_cluster = _resolver_coluna_cluster(df_m)
+    if not col_cluster:
+        info["status"] = "sem_cluster"
+        return None, info
+    df_m["_cluster"] = df_m[col_cluster].apply(limpar_valor)
+
+    info["n_obs"] = int(len(df_m))
+    info["n_clusters"] = int(df_m["_cluster"].nunique())
+    if info["n_obs"] < 40 or info["n_clusters"] < 5 or df_m["_y"].nunique() < 2:
+        info["status"] = "amostra_insuficiente"
+        return None, info
+
+    # Agrupa técnicas com < 10 usos em "Outras (< 10)" para estabilidade do modelo
+    cont_tec = df_m["_tec"].value_counts()
+    tecs_freq = cont_tec[cont_tec >= 10].index.tolist()
+    if len(tecs_freq) < 2:
+        info["status"] = "poucas_tecnicas"
+        return None, info
+
+    # Técnicas com 100% ou 0% de positivas causam separação perfeita no GEE; reportar separadamente
+    medias_y = df_m[df_m["_tec"].isin(tecs_freq)].groupby("_tec")["_y"].mean()
+    tecs_sep_100 = [t for t in tecs_freq if medias_y.get(t, 0.5) == 1.0]
+    tecs_sep_0 = [t for t in tecs_freq if medias_y.get(t, 0.5) == 0.0]
+    tecs_modelaveis = [t for t in tecs_freq if t not in tecs_sep_100 and t not in tecs_sep_0]
+
+    if len(tecs_modelaveis) < 2:
+        info["status"] = "poucas_tecnicas"
+        return None, info
+
+    ref_tec = tecs_modelaveis[0]  # Técnica modelável mais frequente como referência basal
+    info["referencia"] = ref_tec
+    df_m["_tec_mod"] = df_m["_tec"].where(df_m["_tec"].isin(tecs_modelaveis), "Outras / Separação")
+
+    # Controles opcionais (agrupa categorias raras com < 15 obs)
+    termos_formula = [f"C(_tec_mod, Treatment(reference='{ref_tec}'))"]
+    if "Tip_Limpa" in df_m.columns and df_m["Tip_Limpa"].nunique() > 1:
+        cont_tip = df_m["Tip_Limpa"].value_counts()
+        tips_ok = cont_tip[cont_tip >= 15].index.tolist()
+        df_m["_tip_mod"] = df_m["Tip_Limpa"].where(df_m["Tip_Limpa"].isin(tips_ok), "Outras")
+        if df_m["_tip_mod"].nunique() > 1:
+            termos_formula.append("C(_tip_mod)")
+
+    if "Neg_Limpo" in df_m.columns and df_m["Neg_Limpo"].nunique() > 1:
+        cont_neg = df_m["Neg_Limpo"].value_counts()
+        negs_ok = cont_neg[cont_neg >= 15].index.tolist()
+        df_m["_neg_mod"] = df_m["Neg_Limpo"].where(df_m["Neg_Limpo"].isin(negs_ok), "Outros")
+        if df_m["_neg_mod"].nunique() > 1:
+            termos_formula.append("C(_neg_mod)")
+
+    df_m = df_m.sort_values("_cluster").reset_index(drop=True)
+    res = None
+    # Tenta com todos os controles; se houver colinearidade, simplifica para Tipologia apenas
+    formulas_tentar = [
+        "_y ~ " + " + ".join(termos_formula),
+        "_y ~ " + " + ".join([t for t in termos_formula if "_neg_mod" not in t]),
+    ]
+    for formula in formulas_tentar:
+        try:
+            y_mat, X_mat = patsy.dmatrices(formula, data=df_m, return_type="dataframe")
+            modelo = sm.GEE(
+                y_mat,
+                X_mat,
+                groups=df_m["_cluster"],
+                family=sm.families.Binomial(),
+                cov_struct=sm.cov_struct.Independence(),
+            )
+            res = modelo.fit(maxiter=100)
+            break
+        except Exception:
+            res = None
+
+    if res is None:
+        info["status"] = "erro_convergencia"
+        return None, info
+
+    prefixo = f"C(_tec_mod, Treatment(reference='{ref_tec}'))[T."
+    linhas = []
+    conf = res.conf_int()
+    for nome_param in res.params.index:
+        if nome_param.startswith(prefixo):
+            tec_nome = nome_param[len(prefixo):-1]
+            if tec_nome == "Outras / Separação":
+                continue
+            coef = float(res.params[nome_param])
+            pval = float(res.pvalues[nome_param])
+            ci_low, ci_high = float(conf.loc[nome_param, 0]), float(conf.loc[nome_param, 1])
+            if abs(coef) > 8:
+                or_str = "> 100 (100% pos.)" if coef > 0 else "< 0.01"
+                ic_str = "Separação completa"
+                or_val = np.nan
+            else:
+                or_val = round(float(np.exp(coef)), 2)
+                or_str = f"{or_val:.2f}x"
+                ic_str = f"[{np.exp(ci_low):.2f}x – {np.exp(ci_high):.2f}x]"
+            linhas.append({
+                "Técnica": tec_nome,
+                "Odds Ratio": or_val,
+                "Efeito vs. Basal": or_str,
+                "IC 95% (OR)": ic_str,
+                "p-valor": round(pval, 4),
+                "Significativo (p<0.05)": "✅ Sim" if pval < 0.05 else "Não",
+            })
+
+    for t_sep in tecs_sep_100:
+        linhas.append({
+            "Técnica": t_sep,
+            "Odds Ratio": np.nan,
+            "Efeito vs. Basal": "100% positivas",
+            "IC 95% (OR)": "Separação perfeita (OR → ∞)",
+            "p-valor": np.nan,
+            "Significativo (p<0.05)": "— (100% pos.)",
+        })
+
+    if not linhas:
+        info["status"] = "sem_resultados"
+        return None, info
+
+    df_gee = pd.DataFrame(linhas).sort_values(
+        by=["p-valor", "Odds Ratio"],
+        ascending=[True, False],
+        na_position="last",
+    )
+    return df_gee, info
 
 
 def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -842,23 +1087,35 @@ def render_serie_historica(df_quali):
                             )
 
                         # ── TABELA + GRÁFICO ──────────────────────────────────
-                        st.markdown("### ✔️ Efetividade por Técnica")
+                        st.markdown("### ✔️ Efetividade por Técnica (Evidência Consolidada)")
 
-                        col_ef1, col_ef2 = st.columns([1.15, 1.85])
+                        df_cons = df_resumo_tec[df_resumo_tec["Consolidada"]].copy()
+                        df_expl = df_resumo_tec[~df_resumo_tec["Consolidada"]].copy()
+                        df_tabela_main = df_cons if not df_cons.empty else df_resumo_tec
+
+                        col_ef1, col_ef2 = st.columns([1.25, 1.75])
 
                         with col_ef1:
+                            if df_cons.empty:
+                                st.caption("ℹ️ Nenhuma técnica atingiu ≥ 10 observações em ≥ 3 APAs neste filtro; exibindo todas.")
+                            else:
+                                st.caption(
+                                    f"Exibindo **{len(df_cons)}** técnicas consolidadas (≥ 10 obs. e ≥ 3 APAs), "
+                                    f"ordenadas pelo limite inferior do IC 95% ({totais_ef['n_clusters']} ocorrências)."
+                                )
                             st.dataframe(
-                                df_resumo_tec[
-                                    ['Técnica', 'Observados', 'Positivas', 'Negativas', 'Inaudível', 'Score', 'Score Ajustado']
-                                ].head(10),
+                                df_tabela_main[
+                                    ['Técnica', 'APAs', 'Observados', 'Taxa Pos (%)', 'Taxa Neg (%)', 'Score', 'IC 95%']
+                                ],
                                 use_container_width=True,
                                 hide_index=True,
                                 column_config={
+                                    "Taxa Pos (%)": st.column_config.NumberColumn("Positivas (%)", format="%.1f%%"),
+                                    "Taxa Neg (%)": st.column_config.NumberColumn("Negativas (%)", format="%.1f%%"),
                                     "Score": st.column_config.NumberColumn("Score (%)", format="%+.1f%%"),
-                                    "Score Ajustado": st.column_config.NumberColumn(
-                                        "Score Ajustado (%)",
-                                        format="%+.1f%%",
-                                        help="Score suavizado pelo tamanho da amostra (Empirical Bayes, prior=5) para evitar viés em técnicas com poucos usos.",
+                                    "IC 95%": st.column_config.TextColumn(
+                                        "IC 95% (Cluster)",
+                                        help="Intervalo de Confiança 95% calculado por Cluster Bootstrap (reamostrando ocorrências inteiras).",
                                     ),
                                 },
                             )
@@ -905,110 +1162,139 @@ def render_serie_historica(df_quali):
 
                             st.plotly_chart(fig_barras, use_container_width=True)
 
+                        if not df_expl.empty and not df_cons.empty:
+                            with st.expander(f"🔎 Técnicas de baixa amostragem / exploratórias ({len(df_expl)} com < 10 obs. ou < 3 APAs)", expanded=False):
+                                st.caption("Estas técnicas têm poucos registros ou poucas ocorrências para ranqueamento confiável:")
+                                st.dataframe(
+                                    df_expl[
+                                        ['Técnica', 'APAs', 'Observados', 'Positivas', 'Negativas', 'Inaudível', 'Score']
+                                    ],
+                                    use_container_width=True,
+                                    hide_index=True,
+                                    column_config={
+                                        "Score": st.column_config.NumberColumn("Score (%)", format="%+.1f%%"),
+                                    },
+                                )
+
+                        # ── VALIDAÇÃO ESTATÍSTICA CONTROLADA (GEE) & AUDITORIA ───
+                        st.markdown("---")
+                        st.markdown("### 🧪 Validação Estatística Controlada (GEE Clusterizado por Ocorrência)")
+
+                        df_gee, info_gee = _ajustar_modelo_gee_tecnicas(df_tec_filt, col_tecnica, col_reacao)
+                        if df_gee is not None and not df_gee.empty:
+                            st.caption(
+                                f"Modelo GEE Logístico (N = {info_gee['n_obs']} aplicações em {info_gee['n_clusters']} ocorrências), "
+                                f"controlando por Tipologia e Negociador. **Referência basal:** `{info_gee['referencia']}`."
+                            )
+                            st.dataframe(
+                                df_gee[['Técnica', 'Efeito vs. Basal', 'IC 95% (OR)', 'p-valor', 'Significativo (p<0.05)']],
+                                use_container_width=True,
+                                hide_index=True,
+                                column_config={
+                                    "p-valor": st.column_config.NumberColumn("p-valor", format="%.4f"),
+                                },
+                            )
+                        else:
+                            st.info(
+                                "ℹ️ Amostra insuficiente no filtro atual para ajustar o modelo GEE multivariado "
+                                "(requer ≥ 40 reações observadas em ≥ 5 ocorrências e ≥ 2 técnicas com ≥ 10 usos)."
+                            )
+
+                        # Auditoria de Inaudível (viés de ausência)
+                        p_inaud = totais_ef.get("chi2_inaudivel_p")
+                        if p_inaud is not None:
+                            if p_inaud < 0.05:
+                                st.warning(
+                                    f"⚠️ **Auditoria de dados ausentes (Inaudível):** o teste χ² indicou diferença significativa "
+                                    f"na taxa de inaudíveis entre técnicas (p = {p_inaud:.4f}). Pode haver viés de seleção nos áudios."
+                                )
+                            else:
+                                st.caption(
+                                    f"✔️ Auditoria de dados ausentes (Inaudível): sem evidência de concentração por técnica "
+                                    f"(χ² p = {p_inaud:.4f})."
+                                )
+
+                        # Estratificação rápida por Tipologia
+                        if "Tip_Limpa" in df_tec_filt.columns and df_tec_filt["Tip_Limpa"].nunique() > 1:
+                            with st.expander("📊 Estratificação por Tipologia do Incidente", expanded=False):
+                                tips_disp = sorted([t for t in df_tec_filt["Tip_Limpa"].unique() if t != "N/D"])
+                                if tips_disp:
+                                    tip_sel = st.selectbox(
+                                        "Filtrar tipologia para inspeção:",
+                                        options=tips_disp,
+                                        key="sel_tip_efetividade_strat",
+                                    )
+                                    df_tip_sub = df_tec_filt[df_tec_filt["Tip_Limpa"] == tip_sel]
+                                    df_res_tip, tot_tip = _calcular_efetividade_tecnicas(
+                                        df_tip_sub, col_tecnica, col_reacao
+                                    )
+                                    if not df_res_tip.empty:
+                                        st.caption(
+                                            f"**{tip_sel}:** {tot_tip['observados_total']} obs. em {tot_tip['n_clusters']} APAs "
+                                            f"| Score Geral: {tot_tip['score_geral']:+.1f}%"
+                                        )
+                                        st.dataframe(
+                                            df_res_tip[['Técnica', 'APAs', 'Observados', 'Taxa Pos (%)', 'Taxa Neg (%)', 'Score']],
+                                            use_container_width=True,
+                                            hide_index=True,
+                                            column_config={
+                                                "Taxa Pos (%)": st.column_config.NumberColumn("Positivas (%)", format="%.1f%%"),
+                                                "Taxa Neg (%)": st.column_config.NumberColumn("Negativas (%)", format="%.1f%%"),
+                                                "Score": st.column_config.NumberColumn("Score (%)", format="%+.1f%%"),
+                                            },
+                                        )
+
                         # ── LEITURA OPERACIONAL ───────────────────────────────
                         st.markdown("---")
                         st.markdown("### ✔️ Leitura Operacional")
 
-                        # Exige amostra mínima robusta (>= 5 observados; fallback gradual em filtros pequenos)
-                        df_com_score = df_resumo_tec[
-                            df_resumo_tec["Score Ajustado"].notna() &
-                            (df_resumo_tec["Observados"] >= 5)
+                        df_com_score = df_cons[df_cons["Score"].notna()] if not df_cons.empty else df_resumo_tec[
+                            df_resumo_tec["Score"].notna() & (df_resumo_tec["Observados"] >= 2)
                         ]
-                        min_obs_usado = 5
-                        if df_com_score.empty:
-                            df_com_score = df_resumo_tec[
-                                df_resumo_tec["Score Ajustado"].notna() &
-                                (df_resumo_tec["Observados"] >= 2)
-                            ]
-                            min_obs_usado = 2
-                        if df_com_score.empty:
-                            df_com_score = df_resumo_tec[df_resumo_tec["Score Ajustado"].notna()]
-                            min_obs_usado = 1
+                        criterio_txt = "Consolidada (N ≥ 10, ≥ 3 APAs)" if not df_cons.empty else "Amostra disponível"
 
                         if not df_com_score.empty:
-                            # Mais efetiva (pelo Score Ajustado)
-                            score_maximo = df_com_score["Score Ajustado"].max()
-                            tecnicas_maximas = df_com_score[df_com_score["Score Ajustado"] == score_maximo]
-
-                            if len(tecnicas_maximas) == 1:
-                                melhor = tecnicas_maximas.iloc[0]
-                                txt_melhor = (
-                                    f"✅ <strong>Técnica mais efetiva (N ≥ {min_obs_usado}):</strong> {melhor['Técnica']} "
-                                    f"— Score {melhor['Score']:+.1f}% (Ajustado {melhor['Score Ajustado']:+.1f}%) · "
-                                    f"{int(melhor['Positivas'])} positivas / {int(melhor['Observados'])} observadas"
-                                )
-                            else:
-                                tecnicas_nomes = ", ".join(tecnicas_maximas['Técnica'].tolist())
-                                txt_melhor = (
-                                    f"✅ <strong>Técnicas mais efetivas (empate, N ≥ {min_obs_usado}):</strong> {tecnicas_nomes} "
-                                    f"— Score Ajustado {score_maximo:+.1f}%"
-                                )
-
+                            melhor = df_com_score.iloc[0]
+                            txt_melhor = (
+                                f"✅ <strong>Maior piso estatístico ({criterio_txt}):</strong> {melhor['Técnica']} "
+                                f"— Score {melhor['Score']:+.1f}% (IC 95%: {melhor['IC 95%']}) · "
+                                f"{melhor['Taxa Pos (%)']:.1f}% pos. / {melhor['Taxa Neg (%)']:.1f}% neg. em {int(melhor['Observados'])} obs. ({int(melhor['APAs'])} APAs)"
+                            )
                             st.markdown(f"""
                             <div style='background:rgba(16,185,129,0.08);padding:12px;border-radius:8px;border-left:3px solid #10b981;margin-bottom:10px;'>
                             <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_melhor}</p>
                             </div>
                             """, unsafe_allow_html=True)
 
-                            # Menos efetiva (pelo Score Ajustado)
-                            score_minimo = df_com_score["Score Ajustado"].min()
-                            tecnicas_minimas = df_com_score[df_com_score["Score Ajustado"] == score_minimo]
-
-                            if len(tecnicas_minimas) == 1:
-                                pior = tecnicas_minimas.iloc[0]
-                                txt_pior = (
-                                    f"⚠️ <strong>Técnica menos efetiva (N ≥ {min_obs_usado}):</strong> {pior['Técnica']} "
-                                    f"— Score {pior['Score']:+.1f}% (Ajustado {pior['Score Ajustado']:+.1f}%) · "
-                                    f"{int(pior['Negativas'])} negativas / {int(pior['Observados'])} observadas"
-                                )
-                            else:
-                                tecnicas_nomes = ", ".join(tecnicas_minimas['Técnica'].tolist())
-                                txt_pior = (
-                                    f"⚠️ <strong>Técnicas menos efetivas (empate, N ≥ {min_obs_usado}):</strong> {tecnicas_nomes} "
-                                    f"— Score Ajustado {score_minimo:+.1f}%"
-                                )
-
+                            pior = df_com_score.sort_values(by=["Taxa Neg (%)", "Score"], ascending=[False, True]).iloc[0]
+                            txt_pior = (
+                                f"⚠️ <strong>Maior taxa de reação negativa ({criterio_txt}):</strong> {pior['Técnica']} "
+                                f"— {pior['Taxa Neg (%)']:.1f}% negativas (Score {pior['Score']:+.1f}%, IC 95%: {pior['IC 95%']}) em {int(pior['Observados'])} obs."
+                            )
                             st.markdown(f"""
                             <div style='background:rgba(239,68,68,0.08);padding:12px;border-radius:8px;border-left:3px solid #ef4444;margin-bottom:10px;'>
                             <p style='color:#ddd;font-size:0.9rem;margin:0;'>{txt_pior}</p>
                             </div>
                             """, unsafe_allow_html=True)
 
-                        st.markdown("""
-                        **Faixas de Interpretação:**
-                        - **Score > +50%** = Alta efetividade (ampla maioria de reações positivas)
-                        - **+15% a +50%** = Efetividade moderada (saldo positivo de reações)
-                        - **-15% a +15%** = Neutra / equilibrada (sucessos ≈ fracassos)
-                        - **Score < -15%** = Alerta / contraproducente (predomínio de reações negativas)
-                        """)
-
-                        with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido)", expanded=False):
+                        with st.expander("📘 Como interpretar estes resultados e ler o gráfico (guia rápido para leigos)", expanded=False):
                             st.markdown("""
-**1. O que é o Score de Efetividade (-100% a +100%)?**  
-Cada vez que uma técnica é aplicada, observa-se a reação imediata do causador: **Positiva (+1)**, **Neutra (0)** ou **Negativa (-1)**.  
-O Score mostra o **saldo líquido** entre acertos e reações negativas:
-- **`+100%`**: todas as reações observadas foram positivas.
-- **`0%`**: empate entre reações positivas e negativas (ou todas neutras).
-- **`-100%`**: todas as reações observadas foram negativas.
+**1. Por que separamos "Positivas (%)" e "Negativas (%)" além do Score?**  
+- **Positivas (%):** mostra com que frequência a técnica gerou reação favorável.
+- **Negativas (%):** mostra o risco de a técnica gerar resistência ou atrito.
+- **Score (%):** é o saldo líquido `(Positivas - Negativas) ÷ Observadas × 100`.
 
-**2. Por que existe o "Score Ajustado"?**  
-Imagine uma técnica usada apenas **1 vez** com reação positiva: o Score bruto dela seria **`+100%`**, mas com apenas 1 caso não dá para ter certeza estatística.  
-O **Score Ajustado** pondera a nota pelo volume de usos observados: quanto **mais vezes** uma técnica foi testada, mais o Score Ajustado se aproxima do Score real; técnicas com poucos usos são puxadas suavemente para a média geral para evitar falsos campeões no topo da tabela.
+**2. O que é o "IC 95% (Cluster)" e por que técnicas com 2 usos não ficam mais no topo?**  
+- Várias aplicações acontecem dentro da **mesma ocorrência (APA)**. O **IC 95% (Cluster)** calcula a margem de erro respeitando que cada ocorrência é um grupo fechado.
+- Só entram na tabela principal as técnicas **consolidadas** (`≥ 10` observações e `≥ 3` ocorrências diferentes), ordenadas pelo **piso de confiança** (limite inferior do IC 95%). Técnicas raras ficam separadas no expander de baixa amostragem.
 
-**3. O que significam "Observados" e "Inaudível"?**  
-Registros sem áudio claro (**Inaudível**) ou sem anotação não entram no cálculo do Score para não distorcer a nota da técnica — apenas as reações **Observadas** entram na conta.
+**3. O que mostra o Modelo GEE (Validação Estatística Controlada)?**  
+- Ele compara cada técnica com a técnica mais frequente (**referência basal**), descontando o efeito do **tipo de crise (Tipologia)** e de **quem negociou**.
+- **Odds Ratio > 1,0x com `p < 0,05`:** indica evidência estatística de que a técnica aumenta a chance de reação positiva mesmo dentro da mesma tipologia e independente do negociador.
 
 **4. Como ler o gráfico de barras empilhadas:**  
-- Cada **barra vertical** representa uma técnica.
-- A **altura total** da barra mostra quantas vezes a técnica teve reação observada.
-- As **cores** dentro da barra mostram o resultado:
-  - 🟢 **Verde (Positiva):** reação favorável do causador.
-  - ⚪ **Cinza (Neutra):** reação sem avanço nem retrocesso.
-  - 🔴 **Vermelha (Negativa):** reação desfavorável ou de resistência.
-- **Leitura rápida:** barras **altas e majoritariamente verdes** representam as técnicas mais confiáveis e eficazes na prática; faixas **vermelhas** grandes merecem atenção operacional.
-
-**5. Ponto de atenção:**  
-O Score mede a **reação imediata** após a técnica naquela interação, e não o desfecho isolado de toda a ocorrência (pois diferentes técnicas são escolhidas em momentos distintos de risco e em sequência).
+- Cada **barra vertical** é uma técnica; a **altura** mostra quantas vezes teve reação observada.
+- 🟢 **Verde** = positiva | ⚪ **Cinza** = neutra | 🔴 **Vermelha** = negativa.
                             """)
 
                 else:
