@@ -186,15 +186,55 @@ def _calcular_metricas_convergencia_serie(df_quali_src: pd.DataFrame) -> tuple[p
             alinhamento_comuns = 0.0
             cobertura_jaccard = 0.0
 
+        # ── Decomposição Tática por Tipo (Risco vs. Construtivos) ──
+        temas_c_const = [t for t in temas_c if t.get('tipo') != 'risco']
+        temas_np_const = [t for t in temas_np if t.get('tipo') != 'risco']
+        if temas_c_const and temas_np_const:
+            conv_c_obj = analise.calcular_convergencia_tematica(temas_c_const, temas_np_const)
+            uniao_const = (
+                len(conv_c_obj.get('temas_compartilhados', []))
+                + len(conv_c_obj.get('temas_exclusivos_causador', []))
+                + len(conv_c_obj.get('temas_exclusivos_negociador', []))
+            )
+            soma_const = sum(
+                info.get('convergencia', 0.0)
+                for info in conv_c_obj.get('convergencia_por_tema', {}).values()
+            )
+            conv_construtiva = round(soma_const / uniao_const, 1) if uniao_const > 0 else 0.0
+        elif temas_c_const or temas_np_const:
+            conv_construtiva = 0.0
+        else:
+            conv_construtiva = None
+
+        cats_c_tipo = {t['categoria']: t.get('tipo', 'desconhecido') for t in temas_c}
+        cats_np_tipo = {t['categoria']: t.get('tipo', 'desconhecido') for t in temas_np}
+
+        risco_c = {c for c, tp in cats_c_tipo.items() if tp == 'risco'}
+        risco_nao_espelhado = {c for c in risco_c if c not in cats_np_tipo}
+        np_prot_prog = {c for c, tp in cats_np_tipo.items() if tp in ('protecao', 'progressão')}
+
+        if risco_c:
+            redirecionamento_tatico = bool(risco_nao_espelhado and np_prot_prog)
+        else:
+            redirecionamento_tatico = None
+
+        pontos_cegos = sum(
+            1 for c, tp in cats_c_tipo.items()
+            if tp in ('contexto', 'protecao') and c not in cats_np_tipo
+        )
+
         apa_id = str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else f"APA {idx}"
         registros.append({
             'APA': apa_id,
             'Convergencia': conv_global,
+            'Convergencia_Construtiva': conv_construtiva,
             'Alinhamento_Comuns': alinhamento_comuns,
             'Cobertura_Jaccard': cobertura_jaccard,
             'Compartilhados': n_comp,
             'So_Causador': n_exc_c,
             'So_Negociador': n_exc_np,
+            'Redirecionamento_Tatico': redirecionamento_tatico,
+            'Pontos_Cegos': pontos_cegos,
         })
 
     meta = {
@@ -1175,6 +1215,14 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                         media_jaccard = float(df_conv_agg['Cobertura_Jaccard'].mean())
                         media_compartilhados = float(df_conv_agg['Compartilhados'].mean())
 
+                        serie_const = df_conv_agg['Convergencia_Construtiva'].dropna()
+                        media_construtiva = float(serie_const.mean()) if not serie_const.empty else 0.0
+                        serie_redir = df_conv_agg['Redirecionamento_Tatico'].dropna()
+                        n_com_risco = int(len(serie_redir))
+                        n_redir = int(serie_redir.sum()) if n_com_risco > 0 else 0
+                        taxa_redirecionamento = (n_redir / n_com_risco * 100) if n_com_risco > 0 else None
+                        media_pontos_cegos = float(df_conv_agg['Pontos_Cegos'].mean())
+
                         # Testes estatísticos (com guardas para N pequeno)
                         ic_95 = calcular_intervalo_confianca_95(dados_convergencia)
                         normalidade = testar_normalidade_shapiro(dados_convergencia)
@@ -1213,6 +1261,38 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
                                 f'N = {n_amostras} analisadas'
                                 + (f' ({n_excluidas} sem áudio/temas)' if n_excluidas > 0 else '')
                             )
+
+                        # ── LEITURA TÁTICA (RISCO VS. CONSTRUTIVOS) ────────────
+                        st.markdown("#### 🧭 Leitura Tática (Divergência Intencional vs. Escuta)")
+                        col_tac1, col_tac2, col_tac3 = st.columns(3)
+
+                        with col_tac1:
+                            st.metric(
+                                'Convergência Construtiva',
+                                f'{media_construtiva:.1f}%',
+                                help="Sincronização apenas nos temas de Proteção, Contexto e Progressão (exclui temas de Risco, onde não espelhar é tática).",
+                            )
+                            st.caption('Sem penalizar desvio em Risco')
+
+                        with col_tac2:
+                            st.metric(
+                                'Redirecionamento Tático',
+                                f'{taxa_redirecionamento:.0f}%' if taxa_redirecionamento is not None else 'N/D',
+                                help="Percentual das APAs com fala de risco em que o negociador evitou espelhar o risco e conduziu para proteção/progressão.",
+                            )
+                            st.caption(
+                                f'{n_redir} de {n_com_risco} APAs com risco'
+                                if n_com_risco > 0
+                                else 'Sem temas de risco detectados'
+                            )
+
+                        with col_tac3:
+                            st.metric(
+                                'Pontos Cegos (Média)',
+                                f'{media_pontos_cegos:.1f}',
+                                help="Média de temas de Contexto ou Proteção trazidos pelo causador que não foram abordados pelo negociador.",
+                            )
+                            st.caption('Temas construtivos ignorados/APA')
 
                         # ════════════════════════════════════════════
                         # 🔍 AUDITORIA ESTATÍSTICA
@@ -1308,9 +1388,12 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
 
                         with st.expander("📚 O que significam esses números? (Guia rápido para leigos)", expanded=False):
                             st.markdown(f"""
-**1️⃣ Convergência Global vs. Cobertura (Jaccard)**
-- **Convergência Global ({media_conv:.1f}%):** mede o quanto negociador e causador falam dos **mesmos assuntos com a mesma intensidade**, já descontando os assuntos que um falou e o outro ignorou.
-- **Cobertura / Jaccard ({media_jaccard:.1f}%):** mostra a porcentagem de assuntos em comum sobre todos os assuntos levantados na ocorrência.
+**1️⃣ Convergência Global vs. Convergência Construtiva e Redirecionamento Tático**
+- **Convergência Global ({media_conv:.1f}%):** mede o quanto negociador e causador falam dos **mesmos assuntos com a mesma intensidade**, descontando qualquer tema ignorado por um dos lados.
+- **Convergência Construtiva ({media_construtiva:.1f}%):** mede a sincronização **apenas nos temas de Proteção, Contexto e Progressão** — ou seja, **sem penalizar** quando o negociador evita intencionalmente repetir temas de risco/letalidade.
+- **Redirecionamento Tático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** quando o causador traz um tema de risco (ex.: ideação suicida), mostra em quantas ocorrências o negociador **não espelhou** o risco e **puxou a conversa para proteção ou progressão**.
+- **Pontos Cegos ({media_pontos_cegos:.1f} temas/APA):** temas de contexto ou proteção que o causador mencionou, mas que ficaram sem resposta do negociador.
+- **Cobertura / Jaccard ({media_jaccard:.1f}%):** porcentagem de assuntos em comum sobre todos os assuntos levantados na ocorrência.
 
 **2️⃣ Média ({media_conv:.1f}%) vs. Mediana ({mediana_conv:.1f}%) e Faixa Típica (Q1–Q3)**
 - A **Média** é a soma dividida pelo total (sensível a valores muito altos ou muito baixos).
@@ -1439,84 +1522,71 @@ O Score mede a **reação imediata** após a técnica naquela interação, e nã
 
                         with st.expander("📘 Como ler os gráficos e entender os resultados (guia para leigos)", expanded=False):
                             st.markdown(f"""
-**1. O que este painel mede?**  
-Ele compara a transcrição do **causador** com a do **negociador principal** e mostra se os dois falaram dos **mesmos temas** na mesma intensidade.
-- **Convergência Global alta (> 60%):** excelente sintonia — negociador e causador estão na "mesma página".
-- **Convergência Moderada (40% a 60%):** normal — há troca de assuntos em comum, mas também tópicos exclusivos de cada lado.
-- **Convergência Baixa (< 40%):** atenção — risco de desencontro de comunicação (cada lado falando de assuntos diferentes).
+**1. O que este painel descreve?**  
+Ele compara os temas identificados nas falas do **causador** e do **negociador principal** para observar padrões de comportamento:
+- **Convergência Global ({media_conv:.1f}%):** proporção de temas em comum ponderada pelo alinhamento de frequência entre os dois lados.
+- **Convergência Construtiva ({media_construtiva:.1f}%):** mesma leitura, mas considerando apenas temas de **Proteção, Contexto e Progressão** (sem contar temas de Risco).
+- **Redirecionamento Tático ({f"{taxa_redirecionamento:.0f}%" if taxa_redirecionamento is not None else "N/D"}):** frequência com que, diante de falas de risco do causador, o negociador não repetiu o tema de risco e abordou temas de proteção ou progressão.
+- **Pontos Cegos ({media_pontos_cegos:.1f} temas/APA):** média de temas de contexto/proteção falados pelo causador que não apareceram na fala do negociador.
 
 **2. Como ler o Gráfico de Dispersão (cada bolinha = 1 APA):**
-- **Altura da bolinha (eixo vertical):** quanto mais alta, maior foi a convergência naquela ocorrência.
-- **Tamanho da bolinha:** bolinhas **maiores** indicam mais temas compartilhados em comum; bolinhas **pequenas** indicam poucos temas em comum.
-- **Faixa cinza (Q1–Q3 = {q1_conv:.1f}% a {q3_conv:.1f}%):** mostra onde está a maioria típica (os 50% centrais) das negociações.
-  - Bolinha **acima da faixa cinza** = sintonia acima do padrão habitual.
-  - Bolinha **dentro da faixa cinza** = comportamento típico.
-  - Bolinha **abaixo da faixa cinza** = sintonia abaixo do habitual (vale revisar a transcrição).
-- **Linha vermelha tracejada ({media_conv:.1f}%):** Média geral.
+- **Altura da bolinha (eixo vertical):** indica a Convergência Global observada naquela ocorrência.
+- **Tamanho da bolinha:** bolinhas **maiores** indicam mais temas compartilhados; bolinhas **menores** indicam menos temas em comum.
+- **Faixa cinza (Q1–Q3 = {q1_conv:.1f}% a {q3_conv:.1f}%):** concentra os **50% centrais** das ocorrências analisadas (comportamento típico da amostra).
+  - Bolinha **acima da faixa cinza** = maior sobreposição temática que a maioria da amostra.
+  - Bolinha **dentro da faixa cinza** = dentro do padrão central observado.
+  - Bolinha **abaixo da faixa cinza** = menor sobreposição temática que a maioria da amostra (pode indicar divergência tática intencional ou foco distinto).
+- **Linha vermelha tracejada ({media_conv:.1f}%):** Média da amostra.
 - **Linha verde pontilhada ({mediana_conv:.1f}%):** Mediana (metade das ocorrências fica acima e metade abaixo).
 
 **3. Como ler o Histograma e o Box Plot (gráficos de distribuição):**
-- **Histograma (esquerda):** mostra quantas negociações caíram em cada faixa de porcentagem (barras mais altas = valores mais frequentes).
-- **Box Plot (direita):** a caixa laranja resume os 50% centrais dos dados; a linha dentro da caixa é a mediana; pontos isolados fora das hastes são casos atípicos (*outliers*).
+- **Histograma (esquerda):** mostra quantas ocorrências ficaram em cada faixa de porcentagem.
+- **Box Plot (direita):** a caixa laranja resume os 50% centrais dos dados; a linha dentro da caixa é a mediana; pontos isolados fora das hastes são valores extremos (*outliers*).
                             """)
 
                         # ── ANÁLISE POR NEGOCIADOR (SE FILTRADO) ──────
                         if filtro_neg_g != "Todos":
                             st.markdown("---")
-                            st.markdown("#### ✔️ Análise Específica do Negociador")
+                            st.markdown("#### ✔️ Perfil Descritivo do Negociador")
 
-                            conv_neg = media_conv
-                            if conv_neg >= 60:
-                                status = "✅ Excelente — Alta sintonia temática com causadores"
-                            elif conv_neg >= 40:
-                                status = "⚠️ Moderado — Alguns temas divergentes"
-                            else:
-                                status = "❌ Fraco — Muita divergência temática. Recomendado reforço em escuta ativa"
-
+                            txt_redir_neg = (
+                                f"{taxa_redirecionamento:.0f}% ({n_redir}/{n_com_risco} APAs com risco)"
+                                if taxa_redirecionamento is not None
+                                else "N/D (sem falas de risco detectadas)"
+                            )
                             st.markdown(f"""
-                            **Negociador:** {filtro_neg_g}
-
-                            **Convergência Global média:** {conv_neg:.1f}% (Mediana: {mediana_conv:.1f}%)
-
-                            **Status:** {status}
-
-                            **Recomendação:**
-                            - Se convergência < 40%: Investir em treinamento de escuta ativa
-                            - Se convergência 40-60%: Consolidar técnicas de rapport
-                            - Se convergência > 60%: Excelente! Usar como referência para equipe
+                            - **Negociador:** {filtro_neg_g} *(N = {n_amostras} APAs analisadas)*
+                            - **Convergência Global:** Média {media_conv:.1f}% | Mediana {mediana_conv:.1f}% (Q1–Q3: {q1_conv:.1f}%–{q3_conv:.1f}%)
+                            - **Convergência Construtiva (sem Risco):** Média {media_construtiva:.1f}%
+                            - **Redirecionamento Tático em Risco:** {txt_redir_neg}
+                            - **Pontos Cegos (Média):** {media_pontos_cegos:.1f} temas de contexto/proteção não respondidos por APA
                             """)
 
-                        # ── LEITURA OPERACIONAL ──────────────────────
+                        # ── LEITURA DESCRITIVA ───────────────────────
                         st.markdown("---")
-                        st.markdown("### ✔️ Leitura Operacional")
+                        st.markdown("### ✔️ Síntese Descritiva Observada")
 
+                        txt_redir_geral = (
+                            f"**{n_redir} de {n_com_risco} ({taxa_redirecionamento:.1f}%)**"
+                            if taxa_redirecionamento is not None
+                            else "N/D"
+                        )
                         st.markdown(f"""
-                        **O que os dados mostram:**
+                        **O que os registros mostram ({n_amostras} APAs analisadas de {meta_conv['n_total_filtro']} filtradas):**
 
-                        - **Convergência Global média de {media_conv:.1f}% (Mediana {mediana_conv:.1f}%):** considera temas compartilhados e penaliza assuntos exclusivos não respondidos
-                        - **Variação (DP ±{dp_conv:.1f}%):** dispersão entre ocorrências analisadas
-                        - **Cobertura temática (Jaccard {media_jaccard:.1f}%):** média de **{media_compartilhados:.1f}** temas compartilhados por ocorrência
-
-                        **Interpretação:**
-                        - Convergência > 60% = Negociador e causador falam dos mesmos assuntos
-                        - Convergência 40%–60% = Sintonia moderada
-                        - Convergência < 40% = Universos temáticos diferentes = risco de desencontro
-
-                        **Ação Recomendada:**
-                        Se convergência < 40%, implementar treinamento focado em:
-                        1. **Escuta Ativa** — Entender os temas do causador antes de impor a agenda
-                        2. **Validação Emocional** — Reconhecer as preocupações mesmo que diferentes
-                        3. **Ponte Temática** — Conectar temas do causador aos temas da resolução
+                        - **Convergência Global:** Média **{media_conv:.1f}%** (DP ±{dp_conv:.1f}%) | Mediana **{mediana_conv:.1f}%** (Q1–Q3: {q1_conv:.1f}%–{q3_conv:.1f}%)
+                        - **Convergência Construtiva (sem Risco):** Média **{media_construtiva:.1f}%**
+                        - **Cobertura de Temas (Jaccard):** Média **{media_jaccard:.1f}%** (~{media_compartilhados:.1f} temas compartilhados/APA)
+                        - **Redirecionamento Tático diante de Risco:** observado em {txt_redir_geral} das ocorrências com fala de risco
+                        - **Pontos Cegos (Contexto/Proteção não respondidos):** média de **{media_pontos_cegos:.1f}** temas/APA
 
                         ---
 
-                        **🔍 Qualidade Estatística desta Análise:**
-
-                        Nível de Robustez: **{robustez['nivel']}**
-
-                        {robustez['descricao']}
-
-                        **Recomendação final:** {texto_meta_amostra}
+                        **🔍 Limites Metodológicos (Leitura Científica):**
+                        - Esta análise é **descritiva e exploratória** sobre o vocabulário das transcrições (`DICIONARIO_OPERACIONAL`).
+                        - Os índices **não constituem escala psicométrica validada** e **não inferem causalidade** nem qualidade clínica isolada.
+                        - Baixa sobreposição temática em ocorrências com fala de risco pode refletir **estratégia intencional de não reforçar o discurso letal**; recomenda-se sempre cruzar os números com a leitura qualitativa da ocorrência.
+                        - **Amostra atual:** `N = {n_amostras}` APAs ({robustez['nivel']} — {robustez['confianca']}).
                         """)
 
                     else:
@@ -2620,10 +2690,15 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                         if not df_conv_ia.empty:
                             convs = df_conv_ia['Convergencia'].values
                             dp_ia = float(df_conv_ia['Convergencia'].std(ddof=1)) if len(convs) > 1 else 0.0
+                            s_const_ia = df_conv_ia['Convergencia_Construtiva'].dropna()
+                            s_redir_ia = df_conv_ia['Redirecionamento_Tatico'].dropna()
                             convergencia_dados = {
                                 "media": round(float(np.mean(convs)), 1),
                                 "mediana": round(float(np.median(convs)), 1),
                                 "desvio_padrao": round(dp_ia, 1),
+                                "convergencia_construtiva_media": round(float(s_const_ia.mean()), 1) if not s_const_ia.empty else None,
+                                "taxa_redirecionamento_tatico_pct": round(float(s_redir_ia.mean() * 100), 1) if not s_redir_ia.empty else None,
+                                "pontos_cegos_medio": round(float(df_conv_ia['Pontos_Cegos'].mean()), 1),
                                 "cobertura_jaccard_media": round(float(df_conv_ia['Cobertura_Jaccard'].mean()), 1),
                                 "alinhamento_comuns_media": round(float(df_conv_ia['Alinhamento_Comuns'].mean()), 1),
                                 "minimo": round(float(np.min(convs)), 1),
