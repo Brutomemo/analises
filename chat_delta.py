@@ -1216,8 +1216,8 @@ def render_chat_delta(df_quali, df_tec, stats_calculados=None):
         Reduz custo e latência sem perda de qualidade.
         """
         if tipo_query == "factual":
-            return "llama-3.1-8b-instant"
-        return "llama-3.3-70b-versatile"
+            return "openai/gpt-oss-20b"
+        return "openai/gpt-oss-120b"
 
     def selecionar_temperatura(tipo_query):
         """
