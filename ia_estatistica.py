@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 
-OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = "llama-3.3-70b-versatile"
 
 # ============================================================
 # CHAVES OBRIGATÓRIAS — 6 seções da resposta da IA
@@ -28,14 +29,14 @@ CHAVES_OBRIGATORIAS = [
 def _obter_api_key():
     import streamlit as st
     try:
-        val = st.secrets.get("OPENAI_API_KEY")
+        val = st.secrets.get("GROQ_API_KEY")
         if val:
             return val
     except:
         pass
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
-        raise RuntimeError("❌ OPENAI_API_KEY não configurada!")
+        raise RuntimeError("❌ GROQ_API_KEY não configurada!")
     return api_key
 
 
@@ -321,18 +322,18 @@ def gerar_relatorio_com_ia(payload):
     }
 
     data = {
-        "model": "gpt-4o-mini",
+        "model": GROQ_MODEL,
         "temperature": 0.0,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "developer", "content": developer_prompt},
+            {"role": "system", "content": developer_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
 
     try:
         response = requests.post(
-            OPENAI_ENDPOINT, headers=headers, json=data, timeout=120
+            GROQ_ENDPOINT, headers=headers, json=data, timeout=120
         )
         response.raise_for_status()
 
@@ -353,7 +354,7 @@ def gerar_relatorio_com_ia(payload):
             detalhe = err.response.text
         except Exception:
             detalhe = str(err)
-        return {"erro": f"Erro de comunicação com a OpenAI: {detalhe}"}
+        return {"erro": f"Erro de comunicação com a Groq: {detalhe}"}
 
     except Exception as e:
         return {"erro": f"Falha na execução da IA: {str(e)}"}

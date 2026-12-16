@@ -1216,8 +1216,8 @@ def render_chat_delta(df_quali, df_tec, stats_calculados=None):
         Reduz custo e latência sem perda de qualidade.
         """
         if tipo_query == "factual":
-            return "gpt-4o-mini"
-        return "gpt-4o"
+            return "llama-3.1-8b-instant"
+        return "llama-3.3-70b-versatile"
 
     def selecionar_temperatura(tipo_query):
         """
@@ -1591,15 +1591,21 @@ def render_chat_delta(df_quali, df_tec, stats_calculados=None):
                 import os
 
                 # ─────────────────────────────────
-                # OPENAI API KEY
+                # GROQ API KEY
                 # ─────────────────────────────────
 
-                openai_api_key = os.getenv("OPENAI_API_KEY")
+                groq_api_key = None
+                try:
+                    groq_api_key = st.secrets.get("GROQ_API_KEY")
+                except Exception:
+                    pass
+                if not groq_api_key:
+                    groq_api_key = os.getenv("GROQ_API_KEY")
 
-                if not openai_api_key:
+                if not groq_api_key:
 
                     raise ValueError(
-                        "❌ OPENAI_API_KEY não configurada!"
+                        "❌ GROQ_API_KEY não configurada!"
                     )
 
                 # ─────────────────────────────────
@@ -1609,7 +1615,8 @@ def render_chat_delta(df_quali, df_tec, stats_calculados=None):
                 llm = ChatOpenAI(
                     model=modelo_selecionado,
                     temperature=temperatura_selecionada,
-                    api_key=openai_api_key,
+                    api_key=groq_api_key,
+                    base_url="https://api.groq.com/openai/v1",
                     max_tokens=4096,
                 )
 

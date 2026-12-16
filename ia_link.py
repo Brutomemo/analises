@@ -4,20 +4,21 @@ import streamlit as st
 import os
  
  
-OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = "llama-3.3-70b-versatile"
  
  
 def _obter_api_key():
     import streamlit as st
     try:
-        val = st.secrets.get("OPENAI_API_KEY")
+        val = st.secrets.get("GROQ_API_KEY")
         if val:
             return val
     except:
         pass
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
-        raise RuntimeError("❌ OPENAI_API_KEY não configurada!")
+        raise RuntimeError("❌ GROQ_API_KEY não configurada!")
     return api_key
  
  
@@ -1249,16 +1250,16 @@ Se existir dúvida entre afirmar algo ou reconhecer insuficiência de evidência
         }
 
         data = {
-            "model": "gpt-4o-mini",
+            "model": GROQ_MODEL,
             "temperature": 0.0,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "developer", "content": developer_prompt},
+                {"role": "system", "content": developer_prompt},
                 {"role": "user", "content": _safe_json_dumps(user_payload)},
             ],
         }
 
-        response = requests.post(OPENAI_ENDPOINT, headers=headers, json=data, timeout=90)
+        response = requests.post(GROQ_ENDPOINT, headers=headers, json=data, timeout=90)
         response.raise_for_status()
 
         content = response.json()["choices"][0]["message"]["content"]
@@ -1281,7 +1282,7 @@ Se existir dúvida entre afirmar algo ou reconhecer insuficiência de evidência
             detalhe = err.response.text
         except Exception:
             detalhe = str(err)
-        return {"parecer": f"Erro de comunicação com a OpenAI. Detalhe: {detalhe}"}
+        return {"parecer": f"Erro de comunicação com a Groq. Detalhe: {detalhe}"}
 
     except json.JSONDecodeError:
         return {"parecer": "Erro: a Inteligência Artificial falhou em estruturar o laudo analítico em JSON válido."}
@@ -1400,10 +1401,10 @@ Regras obrigatórias:
     }
 
     data = {
-        "model": "gpt-4o-mini",
+        "model": GROQ_MODEL,
         "temperature": 0.0,
         "messages": [
-            {"role": "developer", "content": developer_prompt},
+            {"role": "system", "content": developer_prompt},
             {
                 "role": "user",
                 "content": _safe_json_dumps({
@@ -1415,7 +1416,7 @@ Regras obrigatórias:
     }
 
     try:
-        response = requests.post(OPENAI_ENDPOINT, headers=headers, json=data, timeout=60)
+        response = requests.post(GROQ_ENDPOINT, headers=headers, json=data, timeout=60)
         response.raise_for_status()
         conteudo = response.json()["choices"][0]["message"]["content"]
         return conteudo.strip() if conteudo else "A IA não retornou conteúdo para o sumário."
@@ -1425,7 +1426,7 @@ Regras obrigatórias:
             detalhe = err.response.text
         except Exception:
             detalhe = str(err)
-        return f"Erro de comunicação com a OpenAI. Detalhe: {detalhe}"
+        return f"Erro de comunicação com a Groq. Detalhe: {detalhe}"
     except Exception as e:
         return f"Falha ao gerar sumário: {str(e)}"
 
@@ -1452,7 +1453,7 @@ def chamar_openai_simples(prompt: str, max_tokens: int = 800) -> str:
     }
 
     data = {
-        "model": "gpt-4o-mini",
+        "model": GROQ_MODEL,
         "temperature": 0.2,
         "max_tokens": max_tokens,
         "messages": [
@@ -1461,7 +1462,7 @@ def chamar_openai_simples(prompt: str, max_tokens: int = 800) -> str:
     }
 
     try:
-        response = requests.post(OPENAI_ENDPOINT, headers=headers, json=data, timeout=60)
+        response = requests.post(GROQ_ENDPOINT, headers=headers, json=data, timeout=60)
         response.raise_for_status()
         conteudo = response.json()["choices"][0]["message"]["content"]
         return conteudo.strip() if conteudo else "A IA não retornou conteúdo."
@@ -1470,6 +1471,6 @@ def chamar_openai_simples(prompt: str, max_tokens: int = 800) -> str:
             detalhe = err.response.text
         except Exception:
             detalhe = str(err)
-        return f"Erro de comunicação com a OpenAI: {detalhe}"
+        return f"Erro de comunicação com a Groq: {detalhe}"
     except Exception as e:
         return f"Falha na chamada à IA: {str(e)}"
