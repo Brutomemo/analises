@@ -295,7 +295,7 @@ def render_apa(df_quali, df_tec):
             if st.session_state.get("f_ano_busca_visao") not in opcoes_ano:
                 st.session_state["f_ano_busca_visao"] = "Todos"
 
-            col_ano, col_mes = st.columns([1.2, 1.8], vertical_alignment="bottom")
+            col_ano, col_mes = st.columns([1.2, 1.8], vertical_alignment="top")
             with col_ano:
                 if len(anos_disponiveis) <= 5:
                     ano_sel = st.segmented_control(
@@ -329,12 +329,12 @@ def render_apa(df_quali, df_tec):
                 st.session_state["f_mes_busca_visao"] = "Todos"
 
             with col_mes:
-                mes_label_sel = st.selectbox(
+                mes_label_sel = st.segmented_control(
                     "Mês",
                     options=opcoes_mes,
                     key="f_mes_busca_visao",
                     help="Filtre as datas disponíveis por mês.",
-                )
+                ) or "Todos"
             mes_sel = mapa_meses.get(mes_label_sel)
 
             datas_filtradas = (
