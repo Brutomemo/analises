@@ -546,6 +546,131 @@ def _adicionar_novo_negociador_callback(df_quali):
         )
 
 
+def _renderizar_hero_registros_apa(df_quali):
+    """Painel na Hero da Entrada de Dados para consulta rápida das APAs já registradas."""
+    if df_quali is None or getattr(df_quali, "empty", True) or "Data da ocorrência" not in df_quali.columns:
+        st.caption("Nenhuma APA registrada ainda.")
+        return
+
+    serie_datas = df_quali["Data da ocorrência"].apply(_normalizar_data_ocorrencia).dropna()
+    if serie_datas.empty:
+        st.caption("Nenhuma APA com data válida registrada.")
+        return
+
+    contagem_dias = {}
+    for d in serie_datas.tolist():
+        contagem_dias[d] = contagem_dias.get(d, 0) + 1
+    datas_com_oca = sorted(contagem_dias.keys())
+
+    meses_pt = {
+        1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+        5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+        9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
+    }
+
+    with st.container(border=True):
+        st.markdown(
+            f"**📅 Consulta rápida de APAs registradas** "
+            f"({len(df_quali)} registros em {len(datas_com_oca)} datas)"
+        )
+
+        anos_disponiveis = [str(y) for y in sorted({d.year for d in datas_com_oca})]
+        opcoes_ano = ["Todos"] + anos_disponiveis
+        if st.session_state.get("f_entrada_ano_busca") not in opcoes_ano:
+            st.session_state["f_entrada_ano_busca"] = "Todos"
+
+        col_ano, col_mes = st.columns([1.2, 1.8], vertical_alignment="top")
+        with col_ano:
+            if len(anos_disponiveis) <= 5:
+                ano_sel = st.segmented_control(
+                    "Ano",
+                    options=opcoes_ano,
+                    key="f_entrada_ano_busca",
+                    help="Filtre as datas registradas por ano.",
+                ) or "Todos"
+            else:
+                ano_sel = st.selectbox(
+                    "Ano",
+                    options=opcoes_ano,
+                    key="f_entrada_ano_busca",
+                    help="Filtre as datas registradas por ano.",
+                )
+
+        datas_por_ano = (
+            datas_com_oca
+            if ano_sel == "Todos"
+            else [d for d in datas_com_oca if str(d.year) == ano_sel]
+        )
+
+        meses_nums = sorted({d.month for d in datas_por_ano})
+        mapa_meses: dict[str, int | None] = {"Todos": None}
+        for m in meses_nums:
+            qtd_m = sum(1 for d in datas_por_ano if d.month == m)
+            mapa_meses[f"{m:02d} · {meses_pt[m]} ({qtd_m})"] = m
+        opcoes_mes = list(mapa_meses.keys())
+
+        if st.session_state.get("f_entrada_mes_busca") not in opcoes_mes:
+            st.session_state["f_entrada_mes_busca"] = "Todos"
+
+        with col_mes:
+            mes_label_sel = st.segmented_control(
+                "Mês",
+                options=opcoes_mes,
+                key="f_entrada_mes_busca",
+                help="Filtre as datas registradas por mês.",
+            ) or "Todos"
+        mes_sel = mapa_meses.get(mes_label_sel)
+
+        datas_filtradas = (
+            datas_por_ano
+            if mes_sel is None
+            else [d for d in datas_por_ano if d.month == mes_sel]
+        )
+        opcoes_datas = [d.strftime("%d/%m/%Y") for d in datas_filtradas]
+
+        if st.session_state.get("f_entrada_pills_datas") not in opcoes_datas:
+            st.session_state["f_entrada_pills_datas"] = None
+
+        st.caption(
+            f"Exibindo **{len(opcoes_datas)}** de **{len(datas_com_oca)}** "
+            "datas com registro — clique em uma data para visualizar:"
+        )
+
+        with st.container(height=110, border=False):
+            escolha = st.pills(
+                "Selecionar data com registro",
+                options=opcoes_datas,
+                key="f_entrada_pills_datas",
+                label_visibility="collapsed",
+                help="Role a lista para ver mais datas. Clique para visualizar as APAs registradas nesse dia.",
+            )
+
+        if escolha:
+            try:
+                data_sel = pd.to_datetime(escolha, dayfirst=True).date()
+                registros_dia = _buscar_registros_por_data(df_quali, data_sel)
+            except Exception:
+                registros_dia = pd.DataFrame()
+
+            if not registros_dia.empty:
+                linhas_resumo = [
+                    f"✔️ **{escolha}** — {len(registros_dia)} APA(s) registrada(s):"
+                ]
+                for _, row in registros_dia.iterrows():
+                    id_a = _vinculo_id_apa(row) or _normalizar_id_apa(row.get("ID")) or "?"
+                    neg = utils.limpar_nome_negociador(_texto_campo(row.get("Negociador Principal")))
+                    neg_fmt = neg if neg and neg != "N/D" else "N/D"
+                    mod = _texto_campo(row.get("Modalidade do incidente")) or "N/D"
+                    tip = _texto_campo(row.get("Tipologia")) or "N/D"
+                    mot = _texto_campo(row.get("Motivação"))
+                    mot_fmt = (mot[:70] + "...") if len(mot) > 70 else mot
+                    linha = f"- **{id_a}** | Negociador: **{neg_fmt}** | Modalidade: {mod} | Tipologia: {tip}"
+                    if mot_fmt:
+                        linha += f" | Motivação: *{mot_fmt}*"
+                    linhas_resumo.append(linha)
+                st.info("\n".join(linhas_resumo))
+
+
 def _payload_funcoes_criar():
     """Lê campos de funções do session_state (chaves c_func_*)."""
     mapa = {
@@ -1069,6 +1194,8 @@ def render(df_quali, df_tec):
     """, unsafe_allow_html=True)
     
     st.markdown("---")
+
+    _renderizar_hero_registros_apa(df_quali)
 
     opcoes_negociadores = _opcoes_negociadores(df_quali)
     opcoes_saude_mental = _opcoes_saude_mental(df_quali)
