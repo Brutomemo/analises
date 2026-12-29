@@ -878,6 +878,21 @@ def render(df_quali, df_tec):
                 data_oca = st.date_input("Data da Ocorrência *", key=_criar_key("c_data"))
             with col2:
                 modalidade = st.selectbox("Modalidade do Incidente *", [""] + MODALIDADES, key=_criar_key("c_modalidade"))
+
+            existentes_na_data = (
+                _buscar_registros_por_data(df_quali, data_oca) if data_oca else pd.DataFrame()
+            )
+            aviso_data_duplicada = (
+                f"⚠️ Já existe(m) APA(s) em **{data_oca.strftime('%d/%m/%Y')}**: "
+                f"{_formatar_lista_apas(existentes_na_data)}. "
+                "Se a intenção é **atualizar** uma delas, vá em **Visualizar & Editar**. "
+                "Clicar em **Criar** abaixo gera outro registro (novo ID no Supabase), "
+                "mesmo com os mesmos dados — isso parece duplicata."
+                if not existentes_na_data.empty
+                else None
+            )
+            if aviso_data_duplicada:
+                st.warning(aviso_data_duplicada)
             
             col3, col4 = st.columns(2)
             with col3:
@@ -1069,17 +1084,8 @@ def render(df_quali, df_tec):
 
             st.markdown("---")
 
-            existentes_na_data = (
-                _buscar_registros_por_data(df_quali, data_oca) if data_oca else pd.DataFrame()
-            )
-            if not existentes_na_data.empty:
-                st.warning(
-                    f"⚠️ Já existe(m) APA(s) em **{data_oca.strftime('%d/%m/%Y')}**: "
-                    f"{_formatar_lista_apas(existentes_na_data)}. "
-                    "Se a intenção é **atualizar** uma delas, vá em **Visualizar & Editar**. "
-                    "Clicar em **Criar** abaixo gera outro registro (novo ID no Supabase), "
-                    "mesmo com os mesmos dados — isso parece duplicata."
-                )
+            if aviso_data_duplicada:
+                st.warning(aviso_data_duplicada)
                 st.checkbox(
                     "Confirmo: quero criar um **novo** registro nesta data (não editar o existente)",
                     key=_criar_key("c_confirmar_nova_apa_duplicada"),
