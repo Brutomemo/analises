@@ -7,6 +7,7 @@
 # ============================================================
 
 import re
+import unicodedata
 import streamlit as st
 import pandas as pd
 import io
@@ -305,6 +306,133 @@ def _formatar_lista_apas(df_apas):
         sufixo = f" — {neg}" if neg is not None and not (isinstance(neg, float) and pd.isna(neg)) and str(neg).strip() else ""
         partes.append(f"**{id_a}**{sufixo}")
     return ", ".join(partes)
+
+
+def _normalizar_texto_comparacao(valor) -> str:
+    """Normaliza texto para comparação (sem acentos, minúsculo e espaços colapsados)."""
+    texto = _texto_campo(valor)
+    if not texto:
+        return ""
+    sem_acentos = "".join(
+        ch for ch in unicodedata.normalize("NFKD", texto)
+        if not unicodedata.combining(ch)
+    )
+    return re.sub(r"\s+", " ", sem_acentos).strip().lower()
+
+
+def _comparar_campo_fechado(valor_novo, valor_existente) -> tuple[str, str]:
+    """Compara campos de seleção fechada (Modalidade/Tipologia) retornando (tick, status)."""
+    novo_norm = _normalizar_texto_comparacao(valor_novo)
+    if not novo_norm:
+        return "—", "aguardando"
+    ex_norm = _normalizar_texto_comparacao(valor_existente)
+    if not ex_norm:
+        return "—", "vazio_existente"
+    if novo_norm == ex_norm:
+        return "✅", "igual"
+    return "❌", "diferente"
+
+
+def _comparar_motivacao(motivacao_nova, motivacao_existente) -> tuple[str, str]:
+    """Compara campo de texto livre (Motivação) com tolerância a variação textual."""
+    novo_norm = _normalizar_texto_comparacao(motivacao_nova)
+    if not novo_norm:
+        return "—", "aguardando"
+    ex_norm = _normalizar_texto_comparacao(motivacao_existente)
+    if not ex_norm:
+        return "—", "vazio_existente"
+    if novo_norm == ex_norm:
+        return "✅", "igual"
+    if len(novo_norm) >= 4 and len(ex_norm) >= 4 and (novo_norm in ex_norm or ex_norm in novo_norm):
+        return "〰️", "parecida"
+
+    tokens_novo = {t for t in re.findall(r"\w+", novo_norm) if len(t) >= 3}
+    tokens_ex = {t for t in re.findall(r"\w+", ex_norm) if len(t) >= 3}
+    if tokens_novo and tokens_ex:
+        intersecao = len(tokens_novo & tokens_ex)
+        uniao = len(tokens_novo | tokens_ex)
+        if intersecao / uniao >= 0.5:
+            return "〰️", "parecida"
+    return "❌", "diferente"
+
+
+def _formatar_tick_campo(nome: str, tick: str, status: str, valor_existente: str) -> str:
+    """Formata o rótulo de comparação de um campo para exibição no aviso."""
+    if status == "aguardando":
+        return f"{nome}: {tick} *(aguardando)*"
+    if status == "vazio_existente":
+        return f"{nome}: {tick} *(não informado na APA)*"
+    if status == "igual":
+        return f"{nome}: {tick}"
+    if status == "parecida":
+        resumo = valor_existente[:40] + ("..." if len(valor_existente) > 40 else "")
+        return f"{nome}: {tick} *(parecida: \"{resumo}\")*"
+    resumo = valor_existente[:40] + ("..." if len(valor_existente) > 40 else "")
+    return f"{nome}: {tick} *(existente: \"{resumo}\")*"
+
+
+def _renderizar_comparativo_duplicata(
+    existentes_na_data,
+    data_oca,
+    modalidade="",
+    tipologia="",
+    motivacao="",
+):
+    """Exibe comparativo por ticks entre os dados preenchidos e as APAs da mesma data."""
+    if existentes_na_data is None or existentes_na_data.empty or not data_oca:
+        return
+
+    linhas = [
+        f"⚠️ Já existe(m) **{len(existentes_na_data)}** APA(s) em **{data_oca.strftime('%d/%m/%Y')}** — comparativo de ocorrência:"
+    ]
+    todos_divergem = True
+
+    for _, row in existentes_na_data.iterrows():
+        id_a = _vinculo_id_apa(row) or _normalizar_id_apa(row.get("ID")) or "?"
+        neg = _texto_campo(row.get("Negociador Principal"))
+        cabecalho = f"**{id_a}**" + (f" ({neg})" if neg else "")
+
+        ex_mod = _texto_campo(row.get("Modalidade do incidente"))
+        ex_tip = _texto_campo(row.get("Tipologia"))
+        ex_mot = _texto_campo(row.get("Motivação"))
+
+        tick_mod, st_mod = _comparar_campo_fechado(modalidade, ex_mod)
+        tick_tip, st_tip = _comparar_campo_fechado(tipologia, ex_tip)
+        tick_mot, st_mot = _comparar_motivacao(motivacao, ex_mot)
+
+        statuses = [st_mod, st_tip, st_mot]
+        iguais = sum(1 for s in statuses if s == "igual")
+        parecidas = sum(1 for s in statuses if s == "parecida")
+        diferentes = sum(1 for s in statuses if s == "diferente")
+
+        if iguais >= 2 and diferentes == 0:
+            veredito = "🔴 **Alta chance de ser a mesma ocorrência** — considere editar em *Visualizar & Editar*."
+            todos_divergem = False
+        elif (iguais + parecidas) >= 1 and diferentes >= 1:
+            veredito = "🟡 **Coincidência parcial** — confira os campos antes de criar."
+            todos_divergem = False
+        elif (iguais + parecidas) >= 1 and diferentes == 0:
+            veredito = "🟡 **Campos preenchidos coincidem** — preencha os demais para confirmar."
+            todos_divergem = False
+        elif diferentes >= 1 and iguais == 0 and parecidas == 0:
+            veredito = "🟢 **Indica nova ocorrência no mesmo dia** (campos preenchidos divergem)."
+        else:
+            veredito = "⏳ Preencha Modalidade, Tipologia e Motivação para comparar."
+            todos_divergem = False
+
+        detalhes = " | ".join([
+            "Data: ✅",
+            _formatar_tick_campo("Modalidade", tick_mod, st_mod, ex_mod),
+            _formatar_tick_campo("Tipologia", tick_tip, st_tip, ex_tip),
+            _formatar_tick_campo("Motivação", tick_mot, st_mot, ex_mot),
+        ])
+        linhas.append(f"- {cabecalho}: {veredito}\n  {detalhes}")
+
+    mensagem = "\n".join(linhas)
+    if todos_divergem:
+        st.info(mensagem)
+    else:
+        st.warning(mensagem)
 
 
 def _payload_funcoes_criar():
@@ -902,6 +1030,15 @@ def render(df_quali, df_tec):
             
             motivacao = st.text_area("Motivação", placeholder="...", height=80, key=_criar_key("c_motivacao"))
             resolucao = st.selectbox("Resolução *", [""] + RESOLUCOES, key=_criar_key("c_resolucao"))
+
+            if aviso_data_duplicada:
+                _renderizar_comparativo_duplicata(
+                    existentes_na_data,
+                    data_oca,
+                    modalidade=modalidade,
+                    tipologia=tipologia,
+                    motivacao=motivacao,
+                )
         
         # ─── EQUIPE ───
         with tab_equipe:
@@ -1085,7 +1222,13 @@ def render(df_quali, df_tec):
             st.markdown("---")
 
             if aviso_data_duplicada:
-                st.warning(aviso_data_duplicada)
+                _renderizar_comparativo_duplicata(
+                    existentes_na_data,
+                    data_oca,
+                    modalidade=modalidade,
+                    tipologia=tipologia,
+                    motivacao=motivacao,
+                )
                 st.checkbox(
                     "Confirmo: quero criar um **novo** registro nesta data (não editar o existente)",
                     key=_criar_key("c_confirmar_nova_apa_duplicada"),
