@@ -88,6 +88,15 @@ SAUDE_MENTAL = [
     "Felipe"    
 ]
 
+COLUNAS_EQUIPE_NEGOCIADORES = [
+    "Negociador Principal",
+    "Negociador Secundário",
+    "Negociador Anotador",
+    "Negociador Líder",
+    "Negociador Auxiliar de Informações",
+    "Negociador Auxiliar de Logística",
+]
+
 UNIFORMES = [
     "Combat Shirt azul escura",
     "Paisano"
@@ -433,6 +442,102 @@ def _renderizar_comparativo_duplicata(
         st.info(mensagem)
     else:
         st.warning(mensagem)
+
+
+def _mesclar_opcoes_equipe(base: list[str], df_quali, colunas: list[str], extra_session_key: str) -> list[str]:
+    """Combina lista base, valores já salvos no df_quali e extras adicionados na sessão."""
+    opcoes: list[str] = []
+    vistos: set[str] = set()
+
+    def _adicionar(valor):
+        texto = _texto_campo(valor)
+        if not texto:
+            return
+        chave = _normalizar_texto_comparacao(texto)
+        if chave and chave not in vistos:
+            vistos.add(chave)
+            opcoes.append(texto)
+
+    for item in base:
+        _adicionar(item)
+
+    if df_quali is not None and not getattr(df_quali, "empty", True):
+        for col in colunas:
+            if col in df_quali.columns:
+                for val in df_quali[col].dropna().tolist():
+                    _adicionar(val)
+
+    for item in st.session_state.get(extra_session_key, []):
+        _adicionar(item)
+
+    return opcoes
+
+
+def _opcoes_negociadores(df_quali=None) -> list[str]:
+    """Lista dinâmica de negociadores (base + Supabase + adicionados na sessão)."""
+    return _mesclar_opcoes_equipe(
+        NEGOCIADORES,
+        df_quali,
+        COLUNAS_EQUIPE_NEGOCIADORES,
+        "_negociadores_extras",
+    )
+
+
+def _opcoes_saude_mental(df_quali=None) -> list[str]:
+    """Lista dinâmica de profissionais de saúde mental (base + Supabase + sessão)."""
+    return _mesclar_opcoes_equipe(
+        SAUDE_MENTAL,
+        df_quali,
+        ["Profissional de Saúde Mental"],
+        "_saude_mental_extras",
+    )
+
+
+def _adicionar_novo_negociador_callback(df_quali):
+    """Registra novo negociador na sessão para seleção imediata nos campos de Equipe."""
+    chave_nome = _criar_key("c_novo_negociador_nome")
+    chave_saude = _criar_key("c_novo_negociador_saude")
+    nome = re.sub(r"\s+", " ", str(st.session_state.get(chave_nome) or "")).strip()
+    incluir_saude = bool(st.session_state.get(chave_saude))
+
+    if not nome:
+        st.session_state["_feedback_novo_negociador"] = (
+            "warning",
+            "Digite o nome do negociador antes de adicionar.",
+        )
+        return
+
+    norm = _normalizar_texto_comparacao(nome)
+    existentes_neg = {_normalizar_texto_comparacao(x) for x in _opcoes_negociadores(df_quali)}
+    existentes_saude = {_normalizar_texto_comparacao(x) for x in _opcoes_saude_mental(df_quali)}
+
+    adicionado_em = []
+    if norm not in existentes_neg:
+        extras_neg = list(st.session_state.get("_negociadores_extras", []))
+        extras_neg.append(nome)
+        st.session_state["_negociadores_extras"] = extras_neg
+        adicionado_em.append("Equipe de Negociação")
+
+    if incluir_saude and norm not in existentes_saude:
+        extras_saude = list(st.session_state.get("_saude_mental_extras", []))
+        extras_saude.append(nome)
+        st.session_state["_saude_mental_extras"] = extras_saude
+        adicionado_em.append("Profissional de Saúde Mental")
+
+    st.session_state[chave_nome] = ""
+    st.session_state[chave_saude] = False
+
+    if not adicionado_em:
+        st.session_state["_feedback_novo_negociador"] = (
+            "info",
+            f"'{nome}' já está disponível na lista.",
+        )
+    else:
+        destinos = " e ".join(adicionado_em)
+        st.session_state["_feedback_novo_negociador"] = (
+            "success",
+            f"'{nome}' adicionado em {destinos}! Já pode selecionar nos campos acima.",
+        )
 
 
 def _payload_funcoes_criar():
@@ -958,6 +1063,9 @@ def render(df_quali, df_tec):
     """, unsafe_allow_html=True)
     
     st.markdown("---")
+
+    opcoes_negociadores = _opcoes_negociadores(df_quali)
+    opcoes_saude_mental = _opcoes_saude_mental(df_quali)
     
     # ════════════════════════════════════════════════════════════
     # 2 ABAS PRINCIPAIS
@@ -1044,23 +1152,49 @@ def render(df_quali, df_tec):
         with tab_equipe:
             col1, col2 = st.columns(2)
             with col1:
-                neg_principal = st.selectbox("Negociador Principal *", [""] + NEGOCIADORES, key=_criar_key("c_neg_principal"))
+                neg_principal = st.selectbox("Negociador Principal *", [""] + opcoes_negociadores, key=_criar_key("c_neg_principal"))
             with col2:
-                neg_secundario = st.selectbox("Negociador Secundário", [""] + NEGOCIADORES, key=_criar_key("c_neg_secundario"))
+                neg_secundario = st.selectbox("Negociador Secundário", [""] + opcoes_negociadores, key=_criar_key("c_neg_secundario"))
             
             col3, col4 = st.columns(2)
             with col3:
-                neg_anotador = st.selectbox("Negociador Anotador", [""] + NEGOCIADORES, key=_criar_key("c_neg_anotador"))
+                neg_anotador = st.selectbox("Negociador Anotador", [""] + opcoes_negociadores, key=_criar_key("c_neg_anotador"))
             with col4:
-                neg_lider = st.selectbox("Negociador Líder", [""] + NEGOCIADORES, key=_criar_key("c_neg_lider"))
+                neg_lider = st.selectbox("Negociador Líder", [""] + opcoes_negociadores, key=_criar_key("c_neg_lider"))
             
             col5, col6 = st.columns(2)
             with col5:
-                aux_info = st.selectbox("Auxiliar de Informações", [""] + NEGOCIADORES, key=_criar_key("c_aux_info"))
+                aux_info = st.selectbox("Auxiliar de Informações", [""] + opcoes_negociadores, key=_criar_key("c_aux_info"))
             with col6:
-                aux_log = st.selectbox("Auxiliar de Logística", [""] + NEGOCIADORES, key=_criar_key("c_aux_log"))
+                aux_log = st.selectbox("Auxiliar de Logística", [""] + opcoes_negociadores, key=_criar_key("c_aux_log"))
             
-            prof_saude = st.selectbox("Profissional de Saúde Mental", [""] + SAUDE_MENTAL, key=_criar_key("c_prof_saude"))
+            prof_saude = st.selectbox("Profissional de Saúde Mental", [""] + opcoes_saude_mental, key=_criar_key("c_prof_saude"))
+
+            with st.expander("➕ Adicionar novo negociador (se não estiver na lista)", expanded=False):
+                col_add_1, col_add_2 = st.columns([3, 1])
+                with col_add_1:
+                    st.text_input(
+                        "Nome do novo negociador",
+                        placeholder="Ex: Oliveira",
+                        key=_criar_key("c_novo_negociador_nome"),
+                    )
+                with col_add_2:
+                    st.markdown("<div style='height: 1.7rem;'></div>", unsafe_allow_html=True)
+                    st.button(
+                        "➕ Adicionar",
+                        use_container_width=True,
+                        key="btn_add_novo_negociador",
+                        on_click=_adicionar_novo_negociador_callback,
+                        args=(df_quali,),
+                    )
+                st.checkbox(
+                    "Também incluir em Profissional de Saúde Mental",
+                    key=_criar_key("c_novo_negociador_saude"),
+                )
+                feedback_neg = st.session_state.pop("_feedback_novo_negociador", None)
+                if feedback_neg:
+                    nivel_fb, msg_fb = feedback_neg
+                    getattr(st, nivel_fb)(msg_fb)
         
         # ─── PERCEPÇÃO CHEGADA ───
         with tab_chegada:
@@ -1564,15 +1698,15 @@ def render(df_quali, df_tec):
                     with col5:
                         neg_principal_edit = st.selectbox(
                             "Negociador Principal",
-                            [""] + NEGOCIADORES,
-                            index=_indice_opcao(NEGOCIADORES, apa.get('Negociador Principal'), com_vazio=True),
+                            [""] + opcoes_negociadores,
+                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Principal'), com_vazio=True),
                             key=f"edit_np_{id_limpo}",
                         )
                     with col6:
                         neg_secundario_edit = st.selectbox(
                             "Negociador Secundário",
-                            [""] + NEGOCIADORES,
-                            index=_indice_opcao(NEGOCIADORES, apa.get('Negociador Secundário'), com_vazio=True),
+                            [""] + opcoes_negociadores,
+                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Secundário'), com_vazio=True),
                             key=f"edit_ns_{id_limpo}",
                         )
                         
@@ -1580,15 +1714,15 @@ def render(df_quali, df_tec):
                     with col7:
                         neg_anotador_edit = st.selectbox(
                             "Negociador Anotador",
-                            [""] + NEGOCIADORES,
-                            index=_indice_opcao(NEGOCIADORES, apa.get('Negociador Anotador'), com_vazio=True),
+                            [""] + opcoes_negociadores,
+                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Anotador'), com_vazio=True),
                             key=f"edit_na_{id_limpo}",
                         )
                     with col8:
                         neg_lider_edit = st.selectbox(
                             "Negociador Líder",
-                            [""] + NEGOCIADORES,
-                            index=_indice_opcao(NEGOCIADORES, apa.get('Negociador Líder'), com_vazio=True),
+                            [""] + opcoes_negociadores,
+                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Líder'), com_vazio=True),
                             key=f"edit_nl_{id_limpo}",
                         )
 
@@ -1596,26 +1730,26 @@ def render(df_quali, df_tec):
                     with col_eq5:
                         aux_info_edit = st.selectbox(
                             "Auxiliar de Informações",
-                            [""] + NEGOCIADORES,
+                            [""] + opcoes_negociadores,
                             index=_indice_opcao(
-                                NEGOCIADORES, apa.get('Negociador Auxiliar de Informações'), com_vazio=True
+                                opcoes_negociadores, apa.get('Negociador Auxiliar de Informações'), com_vazio=True
                             ),
                             key=f"edit_ai_{id_limpo}",
                         )
                     with col_eq6:
                         aux_log_edit = st.selectbox(
                             "Auxiliar de Logística",
-                            [""] + NEGOCIADORES,
+                            [""] + opcoes_negociadores,
                             index=_indice_opcao(
-                                NEGOCIADORES, apa.get('Negociador Auxiliar de Logística'), com_vazio=True
+                                opcoes_negociadores, apa.get('Negociador Auxiliar de Logística'), com_vazio=True
                             ),
                             key=f"edit_al_{id_limpo}",
                         )
                     prof_saude_edit = st.selectbox(
                         "Profissional de Saúde Mental",
-                        [""] + SAUDE_MENTAL,
+                        [""] + opcoes_saude_mental,
                         index=_indice_opcao(
-                            SAUDE_MENTAL, apa.get('Profissional de Saúde Mental'), com_vazio=True
+                            opcoes_saude_mental, apa.get('Profissional de Saúde Mental'), com_vazio=True
                         ),
                         key=f"edit_psm_sel_{id_limpo}",
                     )
