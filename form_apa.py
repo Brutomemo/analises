@@ -453,10 +453,13 @@ def _mesclar_opcoes_equipe(base: list[str], df_quali, colunas: list[str], extra_
         texto = _texto_campo(valor)
         if not texto:
             return
-        chave = _normalizar_texto_comparacao(texto)
+        nome_limpo = utils.limpar_nome_negociador(texto)
+        if not nome_limpo or nome_limpo == "N/D":
+            return
+        chave = _normalizar_texto_comparacao(nome_limpo)
         if chave and chave not in vistos:
             vistos.add(chave)
-            opcoes.append(texto)
+            opcoes.append(nome_limpo)
 
     for item in base:
         _adicionar(item)
@@ -497,7 +500,10 @@ def _adicionar_novo_negociador_callback(df_quali):
     """Registra novo negociador na sessão para seleção imediata nos campos de Equipe."""
     chave_nome = _criar_key("c_novo_negociador_nome")
     chave_saude = _criar_key("c_novo_negociador_saude")
-    nome = re.sub(r"\s+", " ", str(st.session_state.get(chave_nome) or "")).strip()
+    nome_bruto = re.sub(r"\s+", " ", str(st.session_state.get(chave_nome) or "")).strip()
+    nome = utils.limpar_nome_negociador(nome_bruto) if nome_bruto else ""
+    if nome == "N/D":
+        nome = ""
     incluir_saude = bool(st.session_state.get(chave_saude))
 
     if not nome:
@@ -1699,14 +1705,22 @@ def render(df_quali, df_tec):
                         neg_principal_edit = st.selectbox(
                             "Negociador Principal",
                             [""] + opcoes_negociadores,
-                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Principal'), com_vazio=True),
+                            index=_indice_opcao(
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Principal'))),
+                                com_vazio=True,
+                            ),
                             key=f"edit_np_{id_limpo}",
                         )
                     with col6:
                         neg_secundario_edit = st.selectbox(
                             "Negociador Secundário",
                             [""] + opcoes_negociadores,
-                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Secundário'), com_vazio=True),
+                            index=_indice_opcao(
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Secundário'))),
+                                com_vazio=True,
+                            ),
                             key=f"edit_ns_{id_limpo}",
                         )
                         
@@ -1715,14 +1729,22 @@ def render(df_quali, df_tec):
                         neg_anotador_edit = st.selectbox(
                             "Negociador Anotador",
                             [""] + opcoes_negociadores,
-                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Anotador'), com_vazio=True),
+                            index=_indice_opcao(
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Anotador'))),
+                                com_vazio=True,
+                            ),
                             key=f"edit_na_{id_limpo}",
                         )
                     with col8:
                         neg_lider_edit = st.selectbox(
                             "Negociador Líder",
                             [""] + opcoes_negociadores,
-                            index=_indice_opcao(opcoes_negociadores, apa.get('Negociador Líder'), com_vazio=True),
+                            index=_indice_opcao(
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Líder'))),
+                                com_vazio=True,
+                            ),
                             key=f"edit_nl_{id_limpo}",
                         )
 
@@ -1732,7 +1754,9 @@ def render(df_quali, df_tec):
                             "Auxiliar de Informações",
                             [""] + opcoes_negociadores,
                             index=_indice_opcao(
-                                opcoes_negociadores, apa.get('Negociador Auxiliar de Informações'), com_vazio=True
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Auxiliar de Informações'))),
+                                com_vazio=True,
                             ),
                             key=f"edit_ai_{id_limpo}",
                         )
@@ -1741,7 +1765,9 @@ def render(df_quali, df_tec):
                             "Auxiliar de Logística",
                             [""] + opcoes_negociadores,
                             index=_indice_opcao(
-                                opcoes_negociadores, apa.get('Negociador Auxiliar de Logística'), com_vazio=True
+                                opcoes_negociadores,
+                                utils.limpar_nome_negociador(_texto_campo(apa.get('Negociador Auxiliar de Logística'))),
+                                com_vazio=True,
                             ),
                             key=f"edit_al_{id_limpo}",
                         )
@@ -1749,7 +1775,9 @@ def render(df_quali, df_tec):
                         "Profissional de Saúde Mental",
                         [""] + opcoes_saude_mental,
                         index=_indice_opcao(
-                            opcoes_saude_mental, apa.get('Profissional de Saúde Mental'), com_vazio=True
+                            opcoes_saude_mental,
+                            utils.limpar_nome_negociador(_texto_campo(apa.get('Profissional de Saúde Mental'))),
+                            com_vazio=True,
                         ),
                         key=f"edit_psm_sel_{id_limpo}",
                     )
