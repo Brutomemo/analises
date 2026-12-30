@@ -30,11 +30,20 @@ STATUS_LABELS: dict[str, str] = {
 }
 
 TIPOS_APONTAMENTO: list[str] = [
-    "Alteração",
-    "Correção",
-    "Implementação",
+    "Correção ortográfica",
+    "Ausência de técnicas",
+    "Discordância de técnica aplicada",
+    "Implementação (conteúdo faltante)",
     "Questionamento",
+    "Alteração geral",
 ]
+
+_MAPA_TIPO_LEGADO: dict[str, str] = {
+    "Alteração": "Alteração geral",
+    "Correção": "Correção ortográfica",
+    "Implementação": "Implementação (conteúdo faltante)",
+    "Questionamento": "Questionamento",
+}
 
 FASES_APONTAMENTO: list[dict[str, Any]] = [
     {"id": "fase_1_delta", "ordem": 1, "titulo": "1 - Delta"},
@@ -111,7 +120,7 @@ def estrutura_apontamentos_padrao() -> dict[str, Any]:
             "titulo": f["titulo"],
             "concluido": False,
             "data_alteracao": "",
-            "tipo": "Alteração",
+            "tipos": [],
             "apontamento": "",
         }
     return {
@@ -120,6 +129,23 @@ def estrutura_apontamentos_padrao() -> dict[str, Any]:
         "historico_diffs": [],
         "atualizado_em": "",
     }
+
+
+def _normalizar_lista_tipos(item: dict[str, Any]) -> list[str]:
+    tipos_raw = item.get("tipos")
+    resultado: list[str] = []
+    if isinstance(tipos_raw, list):
+        for t in tipos_raw:
+            t_s = _texto_limpo(t)
+            t_norm = _MAPA_TIPO_LEGADO.get(t_s, t_s)
+            if t_norm and t_norm in TIPOS_APONTAMENTO and t_norm not in resultado:
+                resultado.append(t_norm)
+    elif item.get("tipo"):
+        t_s = _texto_limpo(item.get("tipo"))
+        t_norm = _MAPA_TIPO_LEGADO.get(t_s, t_s)
+        if t_norm and t_norm in TIPOS_APONTAMENTO:
+            resultado.append(t_norm)
+    return resultado
 
 
 def normalizar_apontamentos_dados(raw: Any) -> dict[str, Any]:
@@ -149,7 +175,7 @@ def normalizar_apontamentos_dados(raw: Any) -> dict[str, Any]:
                     "titulo": f["titulo"],
                     "concluido": bool(item.get("concluido", False)),
                     "data_alteracao": _texto_limpo(item.get("data_alteracao")),
-                    "tipo": _texto_limpo(item.get("tipo")) or "Alteração",
+                    "tipos": _normalizar_lista_tipos(item),
                     "apontamento": _texto_limpo(item.get("apontamento")),
                 }
 
@@ -356,6 +382,10 @@ def analisar_apontamentos_estatisticas(df_quali: pd.DataFrame) -> dict[str, Any]
             "total_finalizadas": 0,
             "total_pendentes": 0,
             "apas_com_diff": 0,
+            "total_fases_apontadas": 0,
+            "df_apontamentos_tipos": pd.DataFrame(),
+            "df_apontamentos_por_fase": pd.DataFrame(),
+            "df_resumo_apontamentos": pd.DataFrame(),
             "df_tipos_alteracao": pd.DataFrame(),
             "df_tecnicas_nao_identificadas": pd.DataFrame(),
             "df_trocas_frequentes": pd.DataFrame(),
@@ -387,9 +417,36 @@ def analisar_apontamentos_estatisticas(df_quali: pd.DataFrame) -> dict[str, Any]
     por_negociador: dict[str, dict[str, int]] = {}
     serie_temporal_eventos: list[tuple[pd.Timestamp, int]] = []
     apas_com_diff = 0
+    total_fases_apontadas = 0
+    contagem_tipos_fases: dict[str, int] = {}
+    contagem_por_fase: dict[str, int] = {f["titulo"]: 0 for f in FASES_APONTAMENTO}
+    registros_apontamentos: list[dict[str, str]] = []
 
     for _, row in df_quali.iterrows():
         ap_dados = normalizar_apontamentos_dados(row.get("Apontamentos_Dados"))
+        id_apa_row = _texto_limpo(row.get("ID")) or "N/D"
+        neg_row = _texto_limpo(row.get("Negociador Principal")) or "Não informado"
+
+        for f_meta in FASES_APONTAMENTO:
+            f_item = ap_dados["fases"].get(f_meta["id"], {})
+            concluido_f = bool(f_item.get("concluido"))
+            tipos_f = list(f_item.get("tipos") or [])
+            texto_f = _texto_limpo(f_item.get("apontamento"))
+            data_f = _texto_limpo(f_item.get("data_alteracao"))
+            if concluido_f or texto_f or tipos_f:
+                total_fases_apontadas += 1
+                contagem_por_fase[f_meta["titulo"]] = contagem_por_fase.get(f_meta["titulo"], 0) + 1
+                for t_nome in tipos_f:
+                    contagem_tipos_fases[t_nome] = contagem_tipos_fases.get(t_nome, 0) + 1
+                registros_apontamentos.append({
+                    "APA": id_apa_row,
+                    "Negociador": neg_row,
+                    "Fase": f_meta["titulo"],
+                    "Data": data_f or "N/D",
+                    "Tipos": ", ".join(tipos_f) if tipos_f else "Não classificado",
+                    "Apontamento": texto_f[:180] if texto_f else "(Sem descrição)",
+                })
+
         diffs = ap_dados.get("historico_diffs") or []
         if not diffs:
             continue
@@ -538,14 +595,166 @@ def analisar_apontamentos_estatisticas(df_quali: pd.DataFrame) -> dict[str, Any]
                 ),
             }
 
+    df_apontamentos_tipos = pd.DataFrame(
+        [{"Tipo de Apontamento": k, "Ocorrências": v} for k, v in contagem_tipos_fases.items() if v > 0]
+    )
+    if not df_apontamentos_tipos.empty:
+        total_t = df_apontamentos_tipos["Ocorrências"].sum()
+        df_apontamentos_tipos["Percentual (%)"] = (df_apontamentos_tipos["Ocorrências"] / total_t * 100).round(1)
+        df_apontamentos_tipos = df_apontamentos_tipos.sort_values("Ocorrências", ascending=False).reset_index(drop=True)
+
+    df_apontamentos_por_fase = pd.DataFrame(
+        [{"Fase": k, "Apontamentos": v} for k, v in contagem_por_fase.items() if v > 0]
+    )
+
+    df_resumo_apontamentos = pd.DataFrame(registros_apontamentos)
+
     return {
         "total_apas": total_apas,
         "total_finalizadas": total_finalizadas,
         "total_pendentes": total_pendentes,
         "apas_com_diff": apas_com_diff,
+        "total_fases_apontadas": total_fases_apontadas,
+        "df_apontamentos_tipos": df_apontamentos_tipos,
+        "df_apontamentos_por_fase": df_apontamentos_por_fase,
+        "df_resumo_apontamentos": df_resumo_apontamentos,
         "df_tipos_alteracao": df_tipos,
         "df_tecnicas_nao_identificadas": df_tec_falhas,
         "df_trocas_frequentes": df_trocas,
         "df_por_negociador": df_neg,
         "testes": testes,
     }
+
+
+def gerar_relatorio_treinamento(df_quali: pd.DataFrame) -> str:
+    """
+    Gera relatório consolidado em Markdown com todas as alterações e apontamentos
+    das APAs para identificar as maiores correções e direcionar treinamentos.
+    """
+    stats = analisar_apontamentos_estatisticas(df_quali)
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    linhas: list[str] = [
+        "# RELATÓRIO CONSOLIDADO DE APONTAMENTOS E ALTERAÇÕES DE APAs",
+        f"*Gerado em {agora} — Delta-Negociação / GATE-PMESP*",
+        "",
+        "## 1. Panorama Geral",
+        f"- **Total de APAs no recorte:** {stats['total_apas']}",
+        f"- **APAs Finalizadas:** {stats['total_finalizadas']}",
+        f"- **APAs Pendentes de Apontamentos:** {stats['total_pendentes']}",
+        f"- **Fases com apontamentos registrados:** {stats['total_fases_apontadas']}",
+        f"- **APAs com histórico automático Antes x Depois:** {stats['apas_com_diff']}",
+        "",
+    ]
+
+    df_ap_tipos = stats.get("df_apontamentos_tipos", pd.DataFrame())
+    linhas.append("## 2. Principais Tipos de Apontamentos Registrados")
+    if df_ap_tipos.empty:
+        linhas.append("- Nenhum tipo de apontamento classificado até o momento.")
+    else:
+        for _, r in df_ap_tipos.iterrows():
+            linhas.append(
+                f"- **{r['Tipo de Apontamento']}:** {int(r['Ocorrências'])} ocorrência(s) ({r['Percentual (%)']}%)"
+            )
+    linhas.append("")
+
+    df_ap_fases = stats.get("df_apontamentos_por_fase", pd.DataFrame())
+    linhas.append("## 3. Distribuição por Fase de Revisão")
+    if df_ap_fases.empty:
+        linhas.append("- Nenhuma fase apontada até o momento.")
+    else:
+        for _, r in df_ap_fases.iterrows():
+            linhas.append(f"- **{r['Fase']}:** {int(r['Apontamentos'])} apontamento(s)")
+    linhas.append("")
+
+    df_tipos = stats.get("df_tipos_alteracao", pd.DataFrame())
+    linhas.append("## 4. Alterações Reais Detectadas (Antes x Depois)")
+    if df_tipos.empty:
+        linhas.append("- Ainda não há registros comparativos Antes x Depois neste recorte.")
+    else:
+        for _, r in df_tipos.iterrows():
+            linhas.append(f"- **{r['Tipo de Alteração']}:** {int(r['Quantidade'])}")
+    linhas.append("")
+
+    df_tf = stats.get("df_tecnicas_nao_identificadas", pd.DataFrame())
+    linhas.append("## 5. Técnicas com Maior Dificuldade de Identificação (Foco de Treinamento)")
+    if df_tf.empty:
+        linhas.append("- Sem falhas de identificação de técnicas registradas.")
+    else:
+        for _, r in df_tf.head(10).iterrows():
+            linhas.append(
+                f"- **{r['Técnica']}:** {int(r['Total Falhas'])} falha(s) "
+                f"(Não apontada: {int(r['Não Apontada'])} | Trocada/Discordância: {int(r['Trocada (De)'])})"
+            )
+
+    df_tr = stats.get("df_trocas_frequentes", pd.DataFrame())
+    if not df_tr.empty:
+        linhas.append("")
+        linhas.append("### Trocas Mais Frequentes (De → Para)")
+        for _, r in df_tr.head(10).iterrows():
+            linhas.append(
+                f"- `{r['Técnica Original (De)']}` → `{r['Técnica Corrigida (Para)']}` ({int(r['Ocorrências'])}x)"
+            )
+    linhas.append("")
+
+    df_nf = stats.get("df_por_negociador", pd.DataFrame())
+    linhas.append("## 6. Desempenho por Negociador Principal")
+    if df_nf.empty:
+        linhas.append("- Sem dados comparativos por negociador.")
+    else:
+        for _, r in df_nf.iterrows():
+            linhas.append(
+                f"- **{r['Negociador Principal']}:** {int(r['APAs_Revisadas'])} APA(s) revisada(s) | "
+                f"Falhas técnicas: {int(r['Falhas_Tecnicas_Total'])} (média {r['Media_Falhas_por_APA']}/APA) | "
+                f"Ortografia: {int(r['Correcoes_Ortograficas'])}"
+            )
+    linhas.append("")
+
+    testes = stats.get("testes") or {}
+    linhas.append("## 7. Análise Estatística (Tendência vs. Aleatoriedade)")
+    if not testes:
+        linhas.append("- Amostra ainda insuficiente para testes estatísticos (mínimo de 5 eventos comparativos).")
+    else:
+        nomes_map = {
+            "tecnicas_aleatoriedade": "Distribuição entre Técnicas",
+            "negociadores_aleatoriedade": "Distribuição entre Negociadores",
+            "tendencia_temporal": "Tendência Temporal",
+        }
+        for k, info in testes.items():
+            linhas.append(f"- **{nomes_map.get(k, k)}:** {info.get('conclusao')} (`p = {info.get('p_valor')}`)")
+    linhas.append("")
+
+    # Direcionamento objetivo para treinamentos
+    linhas.append("## 8. Direcionamento Recomendado para Treinamentos")
+    recomendacoes: list[str] = []
+    if not df_tf.empty:
+        top_tecs = ", ".join(df_tf.head(3)["Técnica"].tolist())
+        recomendacoes.append(f"Priorizar instrução prática de identificação para as técnicas: **{top_tecs}**.")
+    if not df_ap_tipos.empty:
+        principal_tipo = df_ap_tipos.iloc[0]["Tipo de Apontamento"]
+        recomendacoes.append(f"Principal demanda observada nos apontamentos: **{principal_tipo}**.")
+    t_neg = testes.get("negociadores_aleatoriedade")
+    if t_neg and t_neg.get("p_valor", 1) < 0.05 and not df_nf.empty:
+        neg_top = df_nf.iloc[0]["Negociador Principal"]
+        recomendacoes.append(f"Há diferença estatística entre negociadores: avaliar reforço individualizado (maior incidência em **{neg_top}**).")
+    elif t_neg:
+        recomendacoes.append("A variação entre negociadores é compatível com aleatoriedade: recomenda-se treinamento coletivo/padronização de critérios.")
+
+    if not recomendacoes:
+        recomendacoes.append("Continuar registrando apontamentos e comparativos Antes x Depois para consolidar recomendações de treinamento.")
+    for rec in recomendacoes:
+        linhas.append(f"- {rec}")
+    linhas.append("")
+
+    df_res = stats.get("df_resumo_apontamentos", pd.DataFrame())
+    linhas.append("## 9. Detalhamento dos Apontamentos Registrados")
+    if df_res.empty:
+        linhas.append("- Nenhum apontamento textual registrado neste recorte.")
+    else:
+        for _, r in df_res.iterrows():
+            linhas.append(
+                f"- **{r['APA']}** | {r['Negociador']} | {r['Fase']} ({r['Data']}) | "
+                f"*{r['Tipos']}*: {r['Apontamento']}"
+            )
+
+    return "\n".join(linhas)

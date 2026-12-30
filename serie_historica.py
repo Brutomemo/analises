@@ -3432,6 +3432,32 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                     }.get(nome_teste, nome_teste)
                     st.write(f"- **{label_t}:** {info.get('conclusao')} (`p = {info.get('p_valor')}`)")
 
+        st.markdown("---")
+        col_rel_btn, col_rel_dl = st.columns([1.4, 1])
+        with col_rel_btn:
+            if st.button(
+                "📄 Gerar Relatório Consolidado de Alterações (Treinamentos)",
+                use_container_width=True,
+                key="btn_gerar_relatorio_treinamento",
+            ):
+                st.session_state["relatorio_treinamento_apontamentos"] = (
+                    apontamentos.gerar_relatorio_treinamento(df_quali_filt)
+                )
+
+        rel_md = st.session_state.get("relatorio_treinamento_apontamentos")
+        if rel_md:
+            with col_rel_dl:
+                st.download_button(
+                    "⬇️ Baixar Relatório (.md)",
+                    data=rel_md.encode("utf-8"),
+                    file_name=f"relatorio_apontamentos_treinamento_{date.today().isoformat()}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                    key="btn_baixar_relatorio_treinamento",
+                )
+            with st.container(border=True):
+                st.markdown(rel_md)
+
     st.markdown("<div style='margin-bottom: 20px;'></div>", unsafe_allow_html=True)
     st.markdown("""
     <div style='margin-top:20px; margin-bottom:100px; padding:15px; background-color:#111; border-radius:8px;'>
