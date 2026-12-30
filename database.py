@@ -22,6 +22,15 @@ TABELA_APAS = "apas"
 TABELA_TECNICAS = "tecnicas"
 CACHE_TTL = 300
 PREFIXO_FUNCOES = "FUNÇÕES:"
+COLUNAS_NEGOCIADORES_DB: tuple[str, ...] = (
+    "negociador_principal",
+    "negociador_secundario",
+    "negociador_anotador",
+    "negociador_lider",
+    "negociador_aux_info",
+    "negociador_aux_log",
+    "prof_saude_mental",
+)
 SELECT_TECNICAS_COM_APA = (
     "*, apas!inner(id_numero, id, negociador_principal, tipologia, modalidade_incidente)"
 )
@@ -192,8 +201,10 @@ def _flatten_tecnicas_join(rows: list[dict[str, Any]]) -> pd.DataFrame:
             item["Vinculo_APA"] = _formatar_vinculo_apa(id_num)
 
         if item.get("negociador_principal") is not None:
-            item["NEGOCIADOR PRINCIPAL"] = item["negociador_principal"]
-            item["Negociador Principal do incidente crítico"] = item["negociador_principal"]
+            neg_limpo = utils.limpar_nome_negociador(item["negociador_principal"])
+            item["negociador_principal"] = neg_limpo
+            item["NEGOCIADOR PRINCIPAL"] = neg_limpo
+            item["Negociador Principal do incidente crítico"] = neg_limpo
         if item.get("tipologia") is not None:
             item["Tipologia do incidente crítico"] = item["tipologia"]
         if item.get("modalidade_incidente") is not None:
@@ -295,7 +306,12 @@ def apas_para_formato_app(df: pd.DataFrame) -> pd.DataFrame:
             if col_db == "id_numero":
                 continue
             if col_db in row.index and not pd.isna(row[col_db]):
-                item[col_legacy] = row[col_db]
+                val_col = row[col_db]
+                if col_db in COLUNAS_NEGOCIADORES_DB:
+                    val_limpo = utils.limpar_nome_negociador(val_col)
+                    if val_limpo and val_limpo != "N/D":
+                        val_col = val_limpo
+                item[col_legacy] = val_col
 
         _expandir_funcoes_dados(row, item)
 
@@ -492,6 +508,9 @@ def _preparar_payload_apa(
         elif col_db == "data_ocorrencia":
             s = str(valor).strip()
             payload[col_db] = s[:10] if len(s) >= 10 else s
+        elif col_db in COLUNAS_NEGOCIADORES_DB:
+            limpo = utils.limpar_nome_negociador(valor)
+            payload[col_db] = limpo if limpo != "N/D" else str(valor).strip()
         else:
             payload[col_db] = valor
 
@@ -840,6 +859,70 @@ def limpar_e_normalizar_tecnicas() -> dict[str, Any]:
         "removidos": removidos,
         "atualizados": atualizados,
         "inalterados": inalterados,
+        "erros": erros,
+    }
+
+
+def limpar_postos_negociadores_apas(dry_run: bool = True) -> dict[str, Any]:
+    """
+    Remove posto/graduação (Cap PM, Sgt PM, Cb PM, Sd PM, etc.) das colunas de
+    negociadores na tabela `apas` do Supabase, mantendo apenas os nomes.
+
+    Use dry_run=True para visualizar as alterações antes de aplicar no banco.
+    """
+    client = get_supabase_client()
+    cols = "id,id_numero," + ",".join(COLUNAS_NEGOCIADORES_DB)
+    resp = client.table(TABELA_APAS).select(cols).execute()
+    rows = resp.data or []
+
+    atualizadas = 0
+    inalteradas = 0
+    alteracoes: list[dict[str, Any]] = []
+    erros: list[str] = []
+
+    for row in rows:
+        reg_id = row.get("id")
+        id_num = row.get("id_numero")
+        updates: dict[str, str] = {}
+        diff_row: dict[str, tuple[str, str]] = {}
+
+        for col in COLUNAS_NEGOCIADORES_DB:
+            bruto = row.get(col)
+            if bruto is None or _vazio(bruto):
+                continue
+            atual_str = str(bruto).strip()
+            limpo = utils.limpar_nome_negociador(atual_str)
+            if limpo and limpo != "N/D" and limpo != atual_str:
+                updates[col] = limpo
+                diff_row[col] = (atual_str, limpo)
+
+        if not updates:
+            inalteradas += 1
+            continue
+
+        alteracoes.append({
+            "id": reg_id,
+            "apa": _formatar_id_apa(id_num) or reg_id,
+            "campos": diff_row,
+        })
+
+        if not dry_run:
+            try:
+                client.table(TABELA_APAS).update(updates).eq("id", reg_id).execute()
+                atualizadas += 1
+            except Exception as exc:
+                erros.append(f"{reg_id}: {exc}")
+
+    if not dry_run and atualizadas:
+        invalidar_cache_completo()
+
+    return {
+        "dry_run": dry_run,
+        "total": len(rows),
+        "com_alteracao": len(alteracoes),
+        "atualizadas": atualizadas,
+        "inalteradas": inalteradas,
+        "alteracoes": alteracoes,
         "erros": erros,
     }
 

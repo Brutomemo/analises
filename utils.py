@@ -156,9 +156,9 @@ def limpar_valor(val):
 
 _RE_POSTO_GRADUACAO = re.compile(
     r"^\s*(?:(?:1|2|3)[º°o]?\s*)?"
-    r"(?:Cel|Ten[\s-]*Cel|Maj|Cap|Ten|Sub[\s-]*Ten|ST|Sgt|Cb|Sd|Asp(?:\s+Of)?|Al(?:\s+Of)?)"
+    r"(?:Cel|Ten[\s-]*Cel|Maj|Cap|Ten|Sub[\s-]*Ten(?:ente)?|Subten|ST|Sgt|Cb|Sd|Asp(?:\s+Of)?|Al(?:\s+Of)?)\.?"
     r"(?:\s+(?:1|2)[ªa]\s*Cl)?"
-    r"(?:\s+PM)?\s+",
+    r"(?:\s+PM\.?)?\s+",
     re.IGNORECASE,
 )
 
