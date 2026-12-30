@@ -1219,7 +1219,27 @@ def _renderizar_aba_apontamentos(df_quali):
     Aba 3: Registro de Apontamentos (até 7 fases), definição de status
     ('APA Finalizada' / 'APA Pendente de Apontamentos') e comparativo antes/depois.
     """
-    st.markdown("### 📝 Apontamentos de APA em Desenvolvimento")
+    with st.container():
+        st.markdown(
+            """
+            <style>
+            div[data-testid="stVerticalBlock"]:has(.apontamentos-cyan-scope) button[kind="primary"] {
+                background-color: rgba(28, 131, 225, 0.22) !important;
+                border: 1px solid rgba(56, 189, 248, 0.55) !important;
+                color: #e0f2fe !important;
+            }
+            div[data-testid="stVerticalBlock"]:has(.apontamentos-cyan-scope) button[kind="primary"]:hover {
+                background-color: rgba(28, 131, 225, 0.38) !important;
+                border-color: #38bdf8 !important;
+                color: #ffffff !important;
+            }
+            </style>
+            <div class="apontamentos-cyan-scope"></div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("### 📝 Apontamentos de APA em Desenvolvimento")
     st.caption(
         "Selecione uma APA para gerenciar o status de finalização, registrar apontamentos "
         "nas 7 fases de revisão e acompanhar as diferenças entre o estado inicial e o final."
@@ -1241,10 +1261,11 @@ def _renderizar_aba_apontamentos(df_quali):
         if escolha_hero:
             try:
                 data_hero = pd.to_datetime(escolha_hero, dayfirst=True).date()
-                regs_hero = _buscar_registros_por_data(df_work, data_hero)
-                if not regs_hero.empty:
+                df_work_data = _garantir_coluna_data_busca(df_work.copy())
+                indices_match = df_work_data.index[df_work_data["Data_Busca"] == data_hero].tolist()
+                if indices_match:
                     st.session_state["ap_filtro_status"] = "Todas"
-                    st.session_state["ap_apa_selecionada"] = regs_hero.index[0]
+                    st.session_state["ap_apa_selecionada"] = indices_match[0]
             except Exception:
                 pass
 
