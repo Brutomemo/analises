@@ -1152,6 +1152,20 @@ def _render_envio_tecnicas_docx(apa, df_quali, key_prefix):
             type="secondary",
             disabled=not (vinculo_id and apa_uuid),
         ):
+            ap_dados_tec = apontamentos.normalizar_apontamentos_dados(apa.get("Apontamentos_Dados"))
+            status_tec_atual = apontamentos.normalizar_status_apa(apa.get("Status_APA"))
+            rastrear_diff_tec = bool(
+                ap_dados_tec.get("snapshot_inicial") or status_tec_atual == apontamentos.STATUS_PENDENTE
+            )
+            if rastrear_diff_tec and not ap_dados_tec.get("snapshot_inicial") and apa_uuid:
+                try:
+                    tec_antes_df = database.buscar_tecnicas_por_apa(apa_uuid)
+                    ap_dados_tec["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(
+                        apa, tec_antes_df
+                    )
+                except Exception:
+                    pass
+
             with st.spinner(f"💾 Gravando {len(df_tec_cache)} técnicas..."):
                 progress = st.progress(0)
                 sucesso, erros, detalhes = _inserir_tecnicas_extraidas(
@@ -1164,6 +1178,26 @@ def _render_envio_tecnicas_docx(apa, df_quali, key_prefix):
                 progress.empty()
 
             if erros == 0:
+                if rastrear_diff_tec and ap_dados_tec.get("snapshot_inicial") and apa_uuid:
+                    try:
+                        tec_depois_df = database.buscar_tecnicas_por_apa(apa_uuid)
+                        snap_depois_tec = apontamentos.capturar_snapshot_apa(apa, tec_depois_df)
+                        diff_tec = apontamentos.calcular_diff_antes_depois(
+                            ap_dados_tec["snapshot_inicial"],
+                            snap_depois_tec,
+                            fase_titulo="Reenvio de Técnicas (.docx)",
+                        )
+                        if diff_tec.get("tem_diferencas"):
+                            ap_dados_tec.setdefault("historico_diffs", []).append(diff_tec)
+                            ap_dados_tec["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+                            database.salvar_apontamentos_apa(
+                                apa_uuid,
+                                status_apontamento=status_tec_atual,
+                                apontamentos_dados=ap_dados_tec,
+                            )
+                    except Exception:
+                        pass
+
                 st.session_state["_tecnicas_enviadas_msg"] = (
                     f"✅ {sucesso} técnicas gravadas e vinculadas à APA **{vinculo_id}** "
                     f"(`{apa_uuid}`)."
@@ -1199,6 +1233,23 @@ def _renderizar_aba_apontamentos(df_quali):
     if "Status_APA" not in df_work.columns:
         df_work["Status_APA"] = apontamentos.STATUS_FINALIZADA
     df_work["_status_norm"] = df_work["Status_APA"].apply(apontamentos.normalizar_status_apa)
+
+    # Sincroniza seleção com a Consulta Rápida (Hero) quando o usuário clica em uma data
+    escolha_hero = st.session_state.get("f_entrada_pills_datas")
+    if escolha_hero != st.session_state.get("_ap_ultima_data_hero"):
+        st.session_state["_ap_ultima_data_hero"] = escolha_hero
+        if escolha_hero:
+            try:
+                data_hero = pd.to_datetime(escolha_hero, dayfirst=True).date()
+                regs_hero = _buscar_registros_por_data(df_work, data_hero)
+                if not regs_hero.empty:
+                    st.session_state["ap_filtro_status"] = "Todas"
+                    st.session_state["ap_apa_selecionada"] = regs_hero.index[0]
+            except Exception:
+                pass
+
+    if escolha_hero:
+        st.caption(f"📅 Vinculado à data selecionada na Consulta Rápida: **{escolha_hero}**")
 
     col_f1, col_f2 = st.columns([1.4, 2.6])
     with col_f1:
@@ -1337,13 +1388,14 @@ def _renderizar_aba_apontamentos(df_quali):
             data_init = pd.to_datetime(data_str_init).date() if data_str_init else date.today()
         except Exception:
             data_init = date.today()
-        tipo_init = _texto_campo(dados_f.get("tipo")) or "Alteração"
-        if tipo_init not in apontamentos.TIPOS_APONTAMENTO:
-            tipo_init = "Alteração"
+        tipos_init = [
+            t for t in (dados_f.get("tipos") or [])
+            if t in apontamentos.TIPOS_APONTAMENTO
+        ]
         texto_init = _texto_campo(dados_f.get("apontamento"))
 
         with st.container(border=True):
-            c_chk, c_dt, c_tipo = st.columns([1.6, 1.1, 1.3])
+            c_chk, c_dt = st.columns([2.2, 1.2])
             with c_chk:
                 marcado = st.checkbox(
                     f"**{ftitulo}**",
@@ -1357,13 +1409,14 @@ def _renderizar_aba_apontamentos(df_quali):
                     key=f"ap_dt_{chave_apa}_{fid}",
                     disabled=(not marcado and not data_str_init),
                 )
-            with c_tipo:
-                tipo_fase = st.selectbox(
-                    "Tipo",
-                    options=apontamentos.TIPOS_APONTAMENTO,
-                    index=apontamentos.TIPOS_APONTAMENTO.index(tipo_init),
-                    key=f"ap_tipo_{chave_apa}_{fid}",
-                )
+
+            tipos_fase = st.multiselect(
+                "Tipos de Apontamento (múltipla escolha)",
+                options=apontamentos.TIPOS_APONTAMENTO,
+                default=tipos_init,
+                placeholder="Selecione um ou mais tipos (ortografia, ausência/discordância de técnica, implementação, questionamento)...",
+                key=f"ap_tipos_{chave_apa}_{fid}",
+            )
 
             texto_fase = st.text_area(
                 "Apontamentos feitos",
@@ -1374,7 +1427,7 @@ def _renderizar_aba_apontamentos(df_quali):
             )
 
             data_gravar = ""
-            if marcado or texto_fase.strip() or data_str_init:
+            if marcado or texto_fase.strip() or tipos_fase or data_str_init:
                 data_gravar = data_fase.isoformat() if data_fase else date.today().isoformat()
 
             fases_atualizadas[fid] = {
@@ -1382,7 +1435,7 @@ def _renderizar_aba_apontamentos(df_quali):
                 "titulo": ftitulo,
                 "concluido": bool(marcado),
                 "data_alteracao": data_gravar,
-                "tipo": tipo_fase,
+                "tipos": tipos_fase,
                 "apontamento": texto_fase.strip(),
             }
 
