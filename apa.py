@@ -20,6 +20,7 @@ from fpdf import FPDF
 
 import utils
 import analise
+import apontamentos
 import ia_link
 import database
 
@@ -472,10 +473,13 @@ def render_apa(df_quali, df_tec):
     with c7: st.markdown(f"<div class='info-card'><strong>Tempo de Negociação Real:</strong><br>{utils.formatar_tempo_airtable(df_apa.get('Tempo de Negociação Real'))}</div>", unsafe_allow_html=True)
     with c8: st.markdown(f"<div class='info-card'><strong>Tempo de Negociação Tática:</strong><br>{utils.formatar_tempo_airtable(df_apa.get('Tempo de Negociação Tática'))}</div>", unsafe_allow_html=True)
 
-    c9, c10, c11, _ = st.columns(4)
+    c9, c10, c11, c12 = st.columns(4)
     with c9: st.markdown(f"<div class='info-card'><strong>Resolução:</strong><br>{utils.limpar_valor(df_apa.get('Resolução'))}</div>", unsafe_allow_html=True)
     with c10: st.markdown(f"<div class='info-card'><strong>Uniforme Usado:</strong><br>{utils.limpar_valor(df_apa.get('Uniforme Usado'))}</div>", unsafe_allow_html=True)
     with c11: st.markdown(f"<div class='info-card'><strong>Sexo do Causador:</strong><br>{utils.limpar_valor(df_apa.get('Sexo do Causador'))}</div>", unsafe_allow_html=True)
+    _st_apa = apontamentos.normalizar_status_apa(df_apa.get("Status_APA"))
+    _st_label = "✅ Finalizada" if _st_apa == apontamentos.STATUS_FINALIZADA else "⏳ Pendente de Apontamentos"
+    with c12: st.markdown(f"<div class='info-card'><strong>Status:</strong><br>{_st_label}</div>", unsafe_allow_html=True)
 
     st.markdown("---")
 

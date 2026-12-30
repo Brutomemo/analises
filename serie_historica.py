@@ -18,6 +18,7 @@ from collections import Counter
 from datetime import date
 
 import analise
+import apontamentos
 import ia_estatistica
 import utils
 
@@ -735,6 +736,25 @@ def render_serie_historica(df_quali):
         df_quali_filt = df_quali_filt[df_quali_filt['Tip_Limpa'] == filtro_tip_g]
     if filtro_mod_g != "Todas" and 'Mod_Limpa' in df_quali_filt.columns:
         df_quali_filt = df_quali_filt[df_quali_filt['Mod_Limpa'] == filtro_mod_g]
+
+    filtro_status_g = st.segmented_control(
+        "Status da APA (Apontamentos):",
+        options=["Todas", "Somente Finalizadas", "Pendentes de Apontamentos"],
+        default="Todas",
+        key="f_status_historico",
+    ) or "Todas"
+    if filtro_status_g != "Todas":
+        status_col = (
+            df_quali_filt["Status_APA"].apply(apontamentos.normalizar_status_apa)
+            if "Status_APA" in df_quali_filt.columns
+            else pd.Series([apontamentos.STATUS_FINALIZADA] * len(df_quali_filt), index=df_quali_filt.index)
+        )
+        alvo_status = (
+            apontamentos.STATUS_PENDENTE
+            if filtro_status_g == "Pendentes de Apontamentos"
+            else apontamentos.STATUS_FINALIZADA
+        )
+        df_quali_filt = df_quali_filt[status_col == alvo_status]
 
     # Série temporal clicável (filtro de data) — recorte Neg/Tip/Mod
     _datas_oca, contagem_dias, col_data_oca = _datas_e_contagem_ocorrencias(df_quali_filt)
@@ -3297,6 +3317,72 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                 st.error(f"⚠️ Módulo não encontrado: {str(e)}")
             except Exception as e:
                 st.error(f"🚨 Erro na geração do relatório: {str(e)[:200]}")
+
+    st.markdown("---")
+    with st.expander("📋 Estatísticas de Apontamentos & Diferenças (Antes x Depois)", expanded=False):
+        stats_ap = apontamentos.analisar_apontamentos_estatisticas(df_quali_filt)
+        m1, m2, m3, m4 = st.columns(4)
+        with m1:
+            st.metric("APAs no Recorte", stats_ap["total_apas"])
+        with m2:
+            st.metric("APA Finalizadas", stats_ap["total_finalizadas"])
+        with m3:
+            st.metric("Pendentes de Apontamentos", stats_ap["total_pendentes"])
+        with m4:
+            st.metric("Com Histórico Antes/Depois", stats_ap["apas_com_diff"])
+
+        if stats_ap["apas_com_diff"] == 0:
+            st.info(
+                "Ainda não há registros de diferenças antes/depois neste recorte. "
+                "Ao marcar uma APA como Pendente e revisar/editar na aba **Entrada de Dados → Apontamentos**, "
+                "as estatísticas aparecerão aqui automaticamente."
+            )
+        else:
+            df_tipos = stats_ap["df_tipos_alteracao"]
+            if not df_tipos.empty:
+                st.markdown("##### O que é mais alterado")
+                fig_tipos = px.bar(
+                    df_tipos,
+                    x="Tipo de Alteração",
+                    y="Quantidade",
+                    color="Tipo de Alteração",
+                    text_auto=True,
+                )
+                fig_tipos.update_layout(showlegend=False, height=340)
+                st.plotly_chart(fig_tipos, use_container_width=True)
+
+            col_tec_f, col_neg_f = st.columns(2)
+            with col_tec_f:
+                st.markdown("##### Técnicas Não Identificadas / Trocadas")
+                df_tf = stats_ap["df_tecnicas_nao_identificadas"]
+                if not df_tf.empty:
+                    st.dataframe(df_tf, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sem falhas de identificação de técnicas registradas.")
+
+                df_tr = stats_ap["df_trocas_frequentes"]
+                if not df_tr.empty:
+                    st.markdown("##### Trocas Frequentes (De → Para)")
+                    st.dataframe(df_tr, use_container_width=True, hide_index=True)
+
+            with col_neg_f:
+                st.markdown("##### Desempenho por Negociador Principal")
+                df_nf = stats_ap["df_por_negociador"]
+                if not df_nf.empty:
+                    st.dataframe(df_nf, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sem dados por negociador.")
+
+            testes = stats_ap.get("testes") or {}
+            if testes:
+                st.markdown("##### Testes de Tendência vs Aleatoriedade")
+                for nome_teste, info in testes.items():
+                    label_t = {
+                        "tecnicas_aleatoriedade": "Distribuição entre Técnicas",
+                        "negociadores_aleatoriedade": "Distribuição entre Negociadores",
+                        "tendencia_temporal": "Tendência Temporal",
+                    }.get(nome_teste, nome_teste)
+                    st.write(f"- **{label_t}:** {info.get('conclusao')} (`p = {info.get('p_valor')}`)")
 
     st.markdown("<div style='margin-bottom: 20px;'></div>", unsafe_allow_html=True)
     st.markdown("""

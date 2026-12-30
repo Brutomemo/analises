@@ -13,6 +13,7 @@ import pandas as pd
 import io
 from datetime import datetime, date
 import database
+import apontamentos
 import separador_apa
 import utils
 
@@ -1179,6 +1180,304 @@ def _render_envio_tecnicas_docx(apa, df_quali, key_prefix):
                         st.write(f"- {msg}")
 
 
+def _renderizar_aba_apontamentos(df_quali):
+    """
+    Aba 3: Registro de Apontamentos (até 7 fases), definição de status
+    ('APA Finalizada' / 'APA Pendente de Apontamentos') e comparativo antes/depois.
+    """
+    st.markdown("### 📝 Apontamentos de APA em Desenvolvimento")
+    st.caption(
+        "Selecione uma APA para gerenciar o status de finalização, registrar apontamentos "
+        "nas 7 fases de revisão e acompanhar as diferenças entre o estado inicial e o final."
+    )
+
+    if df_quali is None or getattr(df_quali, "empty", True):
+        st.info("Nenhuma APA cadastrada ainda.")
+        return
+
+    df_work = df_quali.copy()
+    if "Status_APA" not in df_work.columns:
+        df_work["Status_APA"] = apontamentos.STATUS_FINALIZADA
+    df_work["_status_norm"] = df_work["Status_APA"].apply(apontamentos.normalizar_status_apa)
+
+    col_f1, col_f2 = st.columns([1.4, 2.6])
+    with col_f1:
+        filtro_status = st.selectbox(
+            "Filtrar por status",
+            options=["Todas", "Pendentes de Apontamentos", "Finalizadas"],
+            key="ap_filtro_status",
+        )
+
+    if filtro_status == "Pendentes de Apontamentos":
+        df_filtrado = df_work[df_work["_status_norm"] == apontamentos.STATUS_PENDENTE]
+    elif filtro_status == "Finalizadas":
+        df_filtrado = df_work[df_work["_status_norm"] == apontamentos.STATUS_FINALIZADA]
+    else:
+        df_filtrado = df_work
+
+    if df_filtrado.empty:
+        st.warning(f"Nenhuma APA encontrada para o filtro '{filtro_status}'.")
+        return
+
+    opcoes_indices = list(df_filtrado.index)
+
+    def _rotulo_ap(idx):
+        row = df_filtrado.loc[idx]
+        id_str = _normalizar_id_apa(row.get("ID")) or str(row.get("ID") or "?")
+        dt = _normalizar_data_ocorrencia(row.get("Data da ocorrência"))
+        dt_str = dt.strftime("%d/%m/%Y") if dt else "S/Data"
+        neg = utils.limpar_nome_negociador(_texto_campo(row.get("Negociador Principal"))) or "N/D"
+        st_badge = "⏳ Pendente" if row["_status_norm"] == apontamentos.STATUS_PENDENTE else "✅ Finalizada"
+        return f"{id_str} | {dt_str} | {neg} | {st_badge}"
+
+    with col_f2:
+        idx_sel = st.selectbox(
+            "Selecione a APA",
+            options=opcoes_indices,
+            format_func=_rotulo_ap,
+            key="ap_apa_selecionada",
+        )
+
+    apa = df_filtrado.loc[idx_sel]
+    id_apa = _normalizar_id_apa(apa.get("ID")) or str(apa.get("ID") or "N/D")
+    record_id = _resolver_record_id_apa(apa, df_quali) or id_apa
+    chave_apa = re.sub(r"[^a-zA-Z0-9_]", "_", str(record_id))
+
+    status_atual = apontamentos.normalizar_status_apa(apa.get("Status_APA"))
+    ap_dados = apontamentos.normalizar_apontamentos_dados(apa.get("Apontamentos_Dados"))
+
+    st.markdown("---")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("ID", id_apa)
+    with c2:
+        dt_oc = _normalizar_data_ocorrencia(apa.get("Data da ocorrência"))
+        st.metric("Data", dt_oc.strftime("%d/%m/%Y") if dt_oc else "N/D")
+    with c3:
+        st.metric("Negociador", (_texto_campo(apa.get("Negociador Principal")) or "N/D")[:18])
+    with c4:
+        st.metric(
+            "Status Atual",
+            "Finalizada" if status_atual == apontamentos.STATUS_FINALIZADA else "Pendente",
+        )
+
+    # ─── Botões de definição de Status ───
+    st.markdown("#### Status da APA")
+    col_btn_fin, col_btn_pend = st.columns(2)
+
+    with col_btn_fin:
+        if st.button(
+            "✅ Definir como APA Finalizada",
+            use_container_width=True,
+            type="primary" if status_atual == apontamentos.STATUS_PENDENTE else "secondary",
+            key=f"ap_btn_finalizar_{chave_apa}",
+            disabled=(status_atual == apontamentos.STATUS_FINALIZADA),
+        ):
+            tec_atuais = database.buscar_tecnicas_por_apa(record_id)
+            if ap_dados.get("snapshot_inicial"):
+                snap_atual = apontamentos.capturar_snapshot_apa(apa, tec_atuais)
+                diff_fin = apontamentos.calcular_diff_antes_depois(
+                    ap_dados["snapshot_inicial"],
+                    snap_atual,
+                    fase_titulo="Finalização da APA",
+                )
+                if diff_fin.get("tem_diferencas"):
+                    ap_dados.setdefault("historico_diffs", []).append(diff_fin)
+            ap_dados["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+            ok, err = database.salvar_apontamentos_apa(
+                record_id,
+                status_apontamento=apontamentos.STATUS_FINALIZADA,
+                apontamentos_dados=ap_dados,
+            )
+            if ok:
+                st.success(f"✅ {id_apa} marcada como **APA Finalizada**!")
+                _invalidar_dados_app()
+                st.rerun()
+            else:
+                st.error(f"❌ Erro ao atualizar status: {err}")
+
+    with col_btn_pend:
+        if st.button(
+            "⏳ Definir como APA Pendente de Apontamentos",
+            use_container_width=True,
+            type="primary" if status_atual == apontamentos.STATUS_FINALIZADA else "secondary",
+            key=f"ap_btn_pendente_{chave_apa}",
+            disabled=(status_atual == apontamentos.STATUS_PENDENTE),
+        ):
+            if not ap_dados.get("snapshot_inicial"):
+                tec_atuais = database.buscar_tecnicas_por_apa(record_id)
+                ap_dados["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(apa, tec_atuais)
+            ap_dados["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+            ok, err = database.salvar_apontamentos_apa(
+                record_id,
+                status_apontamento=apontamentos.STATUS_PENDENTE,
+                apontamentos_dados=ap_dados,
+            )
+            if ok:
+                st.success(
+                    f"⏳ {id_apa} marcada como **APA Pendente de Apontamentos** (snapshot inicial preservado)."
+                )
+                _invalidar_dados_app()
+                st.rerun()
+            else:
+                st.error(f"❌ Erro ao atualizar status: {err}")
+
+    st.markdown("---")
+    st.markdown("#### Fases de Apontamento (até 7 ocasiões)")
+
+    fases_atualizadas: dict[str, dict] = {}
+    for fase in apontamentos.FASES_APONTAMENTO:
+        fid = fase["id"]
+        ftitulo = fase["titulo"]
+        dados_f = ap_dados["fases"].get(fid, {})
+
+        concluido_init = bool(dados_f.get("concluido", False))
+        data_str_init = _texto_campo(dados_f.get("data_alteracao"))
+        try:
+            data_init = pd.to_datetime(data_str_init).date() if data_str_init else date.today()
+        except Exception:
+            data_init = date.today()
+        tipo_init = _texto_campo(dados_f.get("tipo")) or "Alteração"
+        if tipo_init not in apontamentos.TIPOS_APONTAMENTO:
+            tipo_init = "Alteração"
+        texto_init = _texto_campo(dados_f.get("apontamento"))
+
+        with st.container(border=True):
+            c_chk, c_dt, c_tipo = st.columns([1.6, 1.1, 1.3])
+            with c_chk:
+                marcado = st.checkbox(
+                    f"**{ftitulo}**",
+                    value=concluido_init,
+                    key=f"ap_chk_{chave_apa}_{fid}",
+                )
+            with c_dt:
+                data_fase = st.date_input(
+                    "Data da alteração",
+                    value=data_init,
+                    key=f"ap_dt_{chave_apa}_{fid}",
+                    disabled=(not marcado and not data_str_init),
+                )
+            with c_tipo:
+                tipo_fase = st.selectbox(
+                    "Tipo",
+                    options=apontamentos.TIPOS_APONTAMENTO,
+                    index=apontamentos.TIPOS_APONTAMENTO.index(tipo_init),
+                    key=f"ap_tipo_{chave_apa}_{fid}",
+                )
+
+            texto_fase = st.text_area(
+                "Apontamentos feitos",
+                value=texto_init,
+                placeholder="Descreva alterações, correções ortográficas, técnicas trocadas/não apontadas, implementações ou questionamentos...",
+                height=80,
+                key=f"ap_txt_{chave_apa}_{fid}",
+            )
+
+            data_gravar = ""
+            if marcado or texto_fase.strip() or data_str_init:
+                data_gravar = data_fase.isoformat() if data_fase else date.today().isoformat()
+
+            fases_atualizadas[fid] = {
+                "ordem": fase["ordem"],
+                "titulo": ftitulo,
+                "concluido": bool(marcado),
+                "data_alteracao": data_gravar,
+                "tipo": tipo_fase,
+                "apontamento": texto_fase.strip(),
+            }
+
+    col_salva_ap, col_snap_ap = st.columns(2)
+    with col_salva_ap:
+        if st.button(
+            "💾 Salvar Apontamentos da APA",
+            use_container_width=True,
+            type="primary",
+            key=f"ap_btn_salvar_{chave_apa}",
+        ):
+            ap_dados["fases"] = fases_atualizadas
+            if not ap_dados.get("snapshot_inicial"):
+                tec_atuais = database.buscar_tecnicas_por_apa(record_id)
+                ap_dados["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(apa, tec_atuais)
+            ap_dados["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+            ok, err = database.salvar_apontamentos_apa(
+                record_id,
+                status_apontamento=status_atual,
+                apontamentos_dados=ap_dados,
+            )
+            if ok:
+                st.success(f"✅ Apontamentos de **{id_apa}** salvos com sucesso!")
+                _invalidar_dados_app()
+                st.rerun()
+            else:
+                st.error(f"❌ Falha ao salvar apontamentos: {err}")
+
+    with col_snap_ap:
+        if st.button(
+            "🔄 Registrar Comparativo (Antes x Depois)",
+            use_container_width=True,
+            key=f"ap_btn_diff_{chave_apa}",
+            help="Compara o estado atual da APA e das técnicas com o snapshot inicial e registra as diferenças.",
+        ):
+            tec_atuais = database.buscar_tecnicas_por_apa(record_id)
+            if not ap_dados.get("snapshot_inicial"):
+                ap_dados["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(apa, tec_atuais)
+                ap_dados["fases"] = fases_atualizadas
+                ap_dados["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+                ok, err = database.salvar_apontamentos_apa(
+                    record_id, status_apontamento=status_atual, apontamentos_dados=ap_dados
+                )
+                if ok:
+                    st.info("📸 Snapshot inicial capturado! Edite a APA ou reenvie o .docx para registrar diferenças.")
+                    _invalidar_dados_app()
+                else:
+                    st.error(f"❌ Erro: {err}")
+            else:
+                fases_marcadas = [
+                    f["titulo"] for f in fases_atualizadas.values() if f.get("concluido")
+                ]
+                fase_ref = fases_marcadas[-1] if fases_marcadas else "Revisão Manual"
+                snap_atual = apontamentos.capturar_snapshot_apa(apa, tec_atuais)
+                diff_reg = apontamentos.calcular_diff_antes_depois(
+                    ap_dados["snapshot_inicial"],
+                    snap_atual,
+                    fase_titulo=fase_ref,
+                )
+                if diff_reg.get("tem_diferencas"):
+                    ap_dados["fases"] = fases_atualizadas
+                    ap_dados.setdefault("historico_diffs", []).append(diff_reg)
+                    ap_dados["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+                    ok, err = database.salvar_apontamentos_apa(
+                        record_id, status_apontamento=status_atual, apontamentos_dados=ap_dados
+                    )
+                    if ok:
+                        st.success("✅ Diferenças registradas no histórico antes/depois!")
+                        _invalidar_dados_app()
+                        st.rerun()
+                    else:
+                        st.error(f"❌ Erro: {err}")
+                else:
+                    st.info("Nenhuma diferença detectada entre o snapshot inicial e o estado atual.")
+
+    with st.expander("📊 Histórico de Diferenças (Antes x Depois) desta APA", expanded=False):
+        diffs = ap_dados.get("historico_diffs") or []
+        if not diffs:
+            st.caption("Nenhuma diferença registrada ainda para esta APA.")
+        else:
+            for idx_d, d in enumerate(reversed(diffs), start=1):
+                st.markdown(f"**Registro #{len(diffs) - idx_d + 1}** — `{d.get('data_evento', '')}` | Fase: **{d.get('fase', '')}**")
+                if d.get("tecnicas_nao_apontadas"):
+                    nomes = ", ".join(t.get("tecnica", "") for t in d["tecnicas_nao_apontadas"])
+                    st.write(f"- 🆕 **Técnicas não apontadas inicialmente:** {nomes}")
+                if d.get("tecnicas_trocadas"):
+                    for tt in d["tecnicas_trocadas"]:
+                        st.write(f"- 🔁 **Técnica trocada:** `{tt.get('de')}` → `{tt.get('para')}`")
+                if d.get("correcoes_trecho"):
+                    st.write(f"- ✏️ **Correções em trechos de técnica:** {len(d['correcoes_trecho'])}")
+                if d.get("alteracoes_campos"):
+                    for ac in d["alteracoes_campos"]:
+                        st.write(f"- 📝 **{ac.get('campo')}** (`{ac.get('tipo_mudanca')}`)")
+
+
 def render(df_quali, df_tec):
     """
     Interface principal de Entrada de Dados com 2 abas:
@@ -1204,9 +1503,10 @@ def render(df_quali, df_tec):
     # 2 ABAS PRINCIPAIS
     # ════════════════════════════════════════════════════════════
     
-    tab1, tab2 = st.tabs([
+    tab1, tab2, tab3 = st.tabs([
         "✔️ Criar Novo Registro de APA",
-        "🔎 Visualizar & Editar"
+        "🔎 Visualizar & Editar",
+        "📝 Apontamentos",
     ])
     
     # ─────────────────────────────────────────────────────────────
@@ -1501,6 +1801,22 @@ def render(df_quali, df_tec):
                     key=_criar_key("c_confirmar_nova_apa_duplicada"),
                 )
 
+            status_inicial_label = st.radio(
+                "Status inicial do registro",
+                options=[
+                    apontamentos.STATUS_LABELS[apontamentos.STATUS_FINALIZADA],
+                    apontamentos.STATUS_LABELS[apontamentos.STATUS_PENDENTE],
+                ],
+                horizontal=True,
+                key=_criar_key("c_status_apa"),
+                help="Se marcar como Pendente de Apontamentos, o sistema salva um snapshot inicial para comparar correções futuras.",
+            )
+            status_inicial_val = (
+                apontamentos.STATUS_PENDENTE
+                if status_inicial_label == apontamentos.STATUS_LABELS[apontamentos.STATUS_PENDENTE]
+                else apontamentos.STATUS_FINALIZADA
+            )
+
             col_save, _ = st.columns(2)
 
             with col_save:
@@ -1553,6 +1869,20 @@ def render(df_quali, df_tec):
                                 }
 
                                 payload = {k: v for k, v in payload.items() if v is not None and v != ""}
+
+                                payload["Status_APA"] = status_inicial_val
+                                if status_inicial_val == apontamentos.STATUS_PENDENTE:
+                                    ap_init = apontamentos.estrutura_apontamentos_padrao()
+                                    df_tec_snap = (
+                                        st.session_state.get("tecnicas_extraidas_apa")
+                                        if st.session_state.get(_criar_key("c_tec_pendente_registro"))
+                                        else pd.DataFrame()
+                                    )
+                                    ap_init["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(
+                                        payload, df_tec_snap
+                                    )
+                                    ap_init["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+                                    payload["Apontamentos_Dados"] = ap_init
 
                                 resultado = database.criar_nova_apa(payload)
                                 id_apa = resultado.get("id") if isinstance(resultado, dict) else resultado
@@ -2281,6 +2611,37 @@ def render(df_quali, df_tec):
                         if not payload_update:
                             st.warning("⚠️ Nenhum campo foi alterado. Não há dados para salvar.")
                         else:
+                            # Captura diff antes/depois caso a APA tenha snapshot inicial (ou esteja pendente)
+                            try:
+                                ap_dados_edit = apontamentos.normalizar_apontamentos_dados(
+                                    apa.get("Apontamentos_Dados")
+                                )
+                                status_edit_atual = apontamentos.normalizar_status_apa(
+                                    apa.get("Status_APA")
+                                )
+                                if ap_dados_edit.get("snapshot_inicial") or status_edit_atual == apontamentos.STATUS_PENDENTE:
+                                    tec_antes_df = database.buscar_tecnicas_por_apa(record_id_interno or id_apa)
+                                    if not ap_dados_edit.get("snapshot_inicial"):
+                                        ap_dados_edit["snapshot_inicial"] = apontamentos.capturar_snapshot_apa(
+                                            apa, tec_antes_df
+                                        )
+                                    estado_depois_row = dict(apa)
+                                    estado_depois_row.update(payload_update)
+                                    snap_depois = apontamentos.capturar_snapshot_apa(
+                                        estado_depois_row, tec_antes_df
+                                    )
+                                    diff_reg = apontamentos.calcular_diff_antes_depois(
+                                        ap_dados_edit["snapshot_inicial"],
+                                        snap_depois,
+                                        fase_titulo="Visualizar & Editar",
+                                    )
+                                    if diff_reg.get("tem_diferencas"):
+                                        ap_dados_edit.setdefault("historico_diffs", []).append(diff_reg)
+                                        ap_dados_edit["atualizado_em"] = datetime.now().isoformat(timespec="seconds")
+                                        payload_update["Apontamentos_Dados"] = ap_dados_edit
+                            except Exception:
+                                pass
+
                             # Atualizar no Supabase
                             try:
                                 resultado = database.atualizar_apa_validacao(
@@ -2303,6 +2664,12 @@ def render(df_quali, df_tec):
             
             except Exception as e:
                 st.error(f"Erro: {str(e)}")
+
+    # ─────────────────────────────────────────────────────────────
+    # ABA 3: APONTAMENTOS (7 FASES + STATUS + DIFF ANTES/DEPOIS)
+    # ─────────────────────────────────────────────────────────────
+    with tab3:
+        _renderizar_aba_apontamentos(df_quali)
 
     st.markdown("<div style='margin-bottom: 20px;'></div>", unsafe_allow_html=True)
     st.markdown("""

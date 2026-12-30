@@ -261,8 +261,15 @@ def _expandir_funcoes_dados(row: pd.Series, destino: dict[str, Any]) -> None:
             return
     if isinstance(bruto, dict):
         for chave, valor in bruto.items():
+            chave_str = str(chave)
+            if chave_str == "__status_apontamento__" and valor:
+                destino.setdefault("Status_APA", str(valor).strip())
+                continue
+            if chave_str == "__apontamentos_dados__" and valor is not None:
+                destino.setdefault("Apontamentos_Dados", valor)
+                continue
             if valor is not None and str(valor).strip():
-                destino[str(chave)] = valor
+                destino[chave_str] = valor
 
 
 def apas_para_formato_app(df: pd.DataFrame) -> pd.DataFrame:
@@ -291,6 +298,18 @@ def apas_para_formato_app(df: pd.DataFrame) -> pd.DataFrame:
                 item[col_legacy] = row[col_db]
 
         _expandir_funcoes_dados(row, item)
+
+        if "status_apontamento" in row.index and not pd.isna(row["status_apontamento"]):
+            val_status = str(row["status_apontamento"]).strip()
+            if val_status:
+                item["Status_APA"] = val_status
+        item.setdefault("Status_APA", "finalizada")
+
+        if "apontamentos_dados" in row.index and row["apontamentos_dados"] is not None:
+            val_ap = row["apontamentos_dados"]
+            if not (isinstance(val_ap, float) and pd.isna(val_ap)):
+                item["Apontamentos_Dados"] = val_ap
+
         registros.append(item)
 
     return pd.DataFrame(registros)
@@ -510,6 +529,80 @@ def _formatar_id_apa(id_numero: Any) -> str | None:
     return f"APA {int(id_numero):03d}"
 
 
+def _erro_coluna_inexistente(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "pgrst204" in msg
+        or "42703" in msg
+        or "column" in msg and ("does not exist" in msg or "could not find" in msg)
+    )
+
+
+def _ler_funcoes_dados_atuais(client: Client, apa_id: str) -> dict[str, Any]:
+    atual = (
+        client.table(TABELA_APAS)
+        .select("funcoes_dados")
+        .eq("id", apa_id)
+        .limit(1)
+        .execute()
+    )
+    if not atual.data:
+        return {}
+    bruto_func = atual.data[0].get("funcoes_dados")
+    if isinstance(bruto_func, dict):
+        return dict(bruto_func)
+    if isinstance(bruto_func, str):
+        try:
+            parsed = json.loads(bruto_func)
+            return dict(parsed) if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def salvar_apontamentos_apa(
+    apa_id: Any,
+    status_apontamento: str | None = None,
+    apontamentos_dados: dict[str, Any] | None = None,
+) -> tuple[bool, str | None]:
+    """
+    Salva status ('finalizada' | 'pendente') e apontamentos_dados (7 fases + diffs).
+    Usa colunas dedicadas (`status_apontamento`, `apontamentos_dados`) se existirem no
+    Supabase; caso contrário, faz fallback automático dentro de `funcoes_dados` JSONB.
+    """
+    apa_uuid = buscar_apa_uuid(apa_id)
+    if not apa_uuid:
+        return False, f"APA {apa_id!r} não encontrada no Supabase."
+
+    payload: dict[str, Any] = {}
+    if status_apontamento is not None:
+        payload["status_apontamento"] = str(status_apontamento).strip()
+    if apontamentos_dados is not None:
+        payload["apontamentos_dados"] = apontamentos_dados
+
+    if not payload:
+        return False, "Nenhum dado de apontamento para salvar."
+
+    try:
+        client = get_supabase_client()
+        try:
+            client.table(TABELA_APAS).update(payload).eq("id", apa_uuid).execute()
+        except Exception as exc_col:
+            if not _erro_coluna_inexistente(exc_col):
+                raise
+            funcoes_atual = _ler_funcoes_dados_atuais(client, apa_uuid)
+            if status_apontamento is not None:
+                funcoes_atual["__status_apontamento__"] = str(status_apontamento).strip()
+            if apontamentos_dados is not None:
+                funcoes_atual["__apontamentos_dados__"] = apontamentos_dados
+            client.table(TABELA_APAS).update({"funcoes_dados": funcoes_atual}).eq("id", apa_uuid).execute()
+
+        invalidar_cache_completo()
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+
+
 def salvar_apa(dados_apa: dict[str, Any], apa_id: str | None = None) -> dict[str, Any]:
     """
     Insere ou atualiza uma APA na tabela `apas`.
@@ -519,26 +612,38 @@ def salvar_apa(dados_apa: dict[str, Any], apa_id: str | None = None) -> dict[str
     """
     try:
         client = get_supabase_client()
+        status_extra = dados_apa.get("Status_APA")
+        apontamentos_extra = dados_apa.get("Apontamentos_Dados")
         payload = _preparar_payload_apa(dados_apa, apa_id=apa_id)
 
-        if not payload:
+        if not payload and status_extra is None and apontamentos_extra is None:
             return {"id": None, "record_id": apa_id, "erro": "Nenhum dado para salvar."}
 
         if apa_id:
-            resp = client.table(TABELA_APAS).update(payload).eq("id", apa_id).execute()
+            resp = client.table(TABELA_APAS).update(payload).eq("id", apa_id).execute() if payload else None
+            uuid = apa_id
+            id_fmt = _formatar_id_apa(resp.data[0].get("id_numero")) if (resp and resp.data) else None
         else:
             if "id_numero" not in payload:
                 payload["id_numero"] = _proximo_id_numero(client)
             resp = client.table(TABELA_APAS).insert(payload).execute()
+            if not resp.data:
+                return {"id": None, "record_id": apa_id, "erro": "Supabase não retornou dados."}
+            row = resp.data[0]
+            uuid = str(row["id"])
+            id_fmt = _formatar_id_apa(row.get("id_numero"))
 
-        if not resp.data:
-            return {"id": None, "record_id": apa_id, "erro": "Supabase não retornou dados."}
+        if status_extra is not None or apontamentos_extra is not None:
+            ok_ap, err_ap = salvar_apontamentos_apa(
+                uuid,
+                status_apontamento=status_extra,
+                apontamentos_dados=apontamentos_extra,
+            )
+            if not ok_ap:
+                return {"id": id_fmt, "record_id": uuid, "erro": err_ap}
+        else:
+            invalidar_cache_completo()
 
-        row = resp.data[0]
-        uuid = str(row["id"])
-        id_fmt = _formatar_id_apa(row.get("id_numero"))
-
-        invalidar_cache_completo()
         return {"id": id_fmt, "record_id": uuid, "erro": None}
 
     except ValueError as exc:
