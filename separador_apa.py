@@ -131,6 +131,14 @@ def _cor_do_run(run: ET.Element) -> str | None:
     return _hex_de_elemento_cor(rpr.find('w:color', NS))
 
 
+def _cor_do_paragrafo(para: ET.Element) -> str | None:
+    """Fallback: lê w:color padrão do parágrafo quando o run não traz cor explícita."""
+    rpr = para.find('w:pPr/w:rPr', NS)
+    if rpr is None:
+        return None
+    return _hex_de_elemento_cor(rpr.find('w:color', NS))
+
+
 def _eh_cor_preta(hx: str | None) -> bool:
     """True para preto explícito / quase preto (marcadores de técnica na APA)."""
     if not hx:
@@ -433,7 +441,11 @@ def _encontrar_tabela_transcricao(tabelas: list) -> ET.Element | None:
     candidatos = []
     for idx, tbl in enumerate(tabelas):
         linhas_brutas = _linhas_cabecalho(tbl, max_linhas=4)
-        titulos = [l for l in linhas_brutas if len(l) <= 160]
+        for row_cab in _linhas_diretas(tbl)[:4]:
+            for cell_cab in row_cab.findall('./w:tc', NS) or row_cab.findall('w:tc', NS):
+                for p_cab in _paragrafos_sem_tabela_aninhada(cell_cab):
+                    linhas_brutas.append(_normalizar_texto(_texto_paragrafo(p_cab)))
+        titulos = [l for l in linhas_brutas if l and len(l) <= 160]
         melhor = 0
         for linha in titulos:
             melhor = max(melhor, _titulo_e_secao_transcricao(linha))
@@ -461,6 +473,14 @@ def _paragrafos_sem_tabela_aninhada(cell: ET.Element) -> list:
 
 def _texto_paragrafo(para: ET.Element) -> str:
     return ''.join(t.text or '' for t in para.findall('.//w:t', NS))
+
+
+_RE_SO_HORARIO = re.compile(r'^\s*\d{1,2}:\d{2}(?::\d{2})?\s*$')
+
+
+def _paragrafo_so_horario(texto: str) -> bool:
+    """True quando o parágrafo contém apenas um carimbo de hora (ex.: '00:13:06')."""
+    return bool(texto and _RE_SO_HORARIO.match(texto))
 
 
 def _paragrafo_tem_fala_com_horario(texto: str) -> bool:
@@ -501,6 +521,9 @@ def _extrair_fala_do_paragrafo(para: ET.Element, falas: dict) -> None:
 
         hx = _cor_do_run(run)
         papel = _papel_do_run(run)
+        if hx is None:
+            hx = _cor_do_paragrafo(para)
+            papel = _classificar_cor(hx) if hx else None
 
         # Preto: marcador/técnica — não entra e não altera o papel atual
         if _eh_cor_preta(hx):
@@ -561,11 +584,21 @@ def _extrair_transcricoes(tbl: ET.Element) -> dict:
                 continue
 
         for cell in row.findall('./w:tc', NS) or row.findall('w:tc', NS):
+            apos_horario = False
             for para in _paragrafos_sem_tabela_aninhada(cell):
                 texto_para = _texto_paragrafo(para)
-                if not _paragrafo_tem_fala_com_horario(texto_para):
+                if _paragrafo_so_horario(texto_para):
+                    apos_horario = True
                     continue
-                _extrair_fala_do_paragrafo(para, falas)
+                if _paragrafo_tem_fala_com_horario(texto_para):
+                    apos_horario = False
+                    _extrair_fala_do_paragrafo(para, falas)
+                elif apos_horario:
+                    if not texto_para.strip() or _RE_INSTRUCAO.search(texto_para):
+                        apos_horario = False
+                        continue
+                    if re.search(r'[A-Za-zÀ-ÿ]', texto_para):
+                        _extrair_fala_do_paragrafo(para, falas)
 
     return {
         papel: _limpar_transcricao_final(' '.join(linhas))
