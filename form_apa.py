@@ -100,6 +100,7 @@ COLUNAS_EQUIPE_NEGOCIADORES = [
 
 UNIFORMES = [
     "Combat Shirt azul escura",
+    "Camisa Polo azul",
     "Paisano"
 ]
 
