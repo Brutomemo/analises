@@ -3319,7 +3319,16 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
                 st.error(f"🚨 Erro na geração do relatório: {str(e)[:200]}")
 
     st.markdown("---")
-    with st.expander("📋 Estatísticas de Apontamentos & Diferenças (Antes x Depois)", expanded=False):
+    st.markdown("""
+    <div class='info-card'>
+    <h5 style='color: #FFD700; margin-top: 0;'>Estatísticas de Apontamentos & Diferenças (Antes x Depois)</h5>
+    <p style='font-size:1.1rem;color:#ddd;'>
+    Acompanhamento dos apontamentos nas 7 fases, correções ortográficas, técnicas não apontadas ou com discordância e tendências por negociador.
+    </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    with st.expander("✔ Abrir Estatísticas de Apontamentos & Diferenças", expanded=False):
         stats_ap = apontamentos.analisar_apontamentos_estatisticas(df_quali_filt)
         m1, m2, m3, m4 = st.columns(4)
         with m1:
@@ -3329,8 +3338,47 @@ Seja direto e objetivo. Use linguagem técnica operacional."""
         with m3:
             st.metric("Pendentes de Apontamentos", stats_ap["total_pendentes"])
         with m4:
-            st.metric("Com Histórico Antes/Depois", stats_ap["apas_com_diff"])
+            st.metric("Fases Apontadas / Diffs", f"{stats_ap['total_fases_apontadas']} / {stats_ap['apas_com_diff']}")
 
+        df_ap_tipos = stats_ap.get("df_apontamentos_tipos", pd.DataFrame())
+        df_ap_fases = stats_ap.get("df_apontamentos_por_fase", pd.DataFrame())
+        df_ap_resumo = stats_ap.get("df_resumo_apontamentos", pd.DataFrame())
+
+        if not df_ap_tipos.empty or not df_ap_resumo.empty:
+            st.markdown("---")
+            st.markdown("##### Principais Apontamentos Registrados (Múltipla Escolha)")
+            col_ap1, col_ap2 = st.columns(2)
+            with col_ap1:
+                if not df_ap_tipos.empty:
+                    fig_ap_t = px.bar(
+                        df_ap_tipos,
+                        x="Ocorrências",
+                        y="Tipo de Apontamento",
+                        orientation="h",
+                        color="Tipo de Apontamento",
+                        text_auto=True,
+                    )
+                    fig_ap_t.update_layout(showlegend=False, height=300, yaxis={"categoryorder": "total ascending"})
+                    st.plotly_chart(fig_ap_t, use_container_width=True)
+                    st.dataframe(df_ap_tipos, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Nenhum tipo de apontamento classificado ainda.")
+            with col_ap2:
+                if not df_ap_fases.empty:
+                    st.markdown("**Apontamentos por Fase**")
+                    fig_ap_f = px.bar(
+                        df_ap_fases,
+                        x="Fase",
+                        y="Apontamentos",
+                        text_auto=True,
+                    )
+                    fig_ap_f.update_layout(showlegend=False, height=300)
+                    st.plotly_chart(fig_ap_f, use_container_width=True)
+                if not df_ap_resumo.empty:
+                    st.markdown("**Resumo dos Apontamentos**")
+                    st.dataframe(df_ap_resumo, use_container_width=True, hide_index=True)
+
+        st.markdown("---")
         if stats_ap["apas_com_diff"] == 0:
             st.info(
                 "Ainda não há registros de diferenças antes/depois neste recorte. "
